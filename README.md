@@ -10,7 +10,7 @@ This repository is the original development testbed for [5]. It flies multirotor
 - two independent simulators, one in-house and one CFD-based.
 
 **Highlights**
-- **WIBA matches DAIML in a CFD-based simulator.** The Neural-Fly figure-8 [4] was flown in the CFD-based simulator [7] at wind (−9, 0, −1) m/s, with both the disturbance force and torque compensated. Our WIBA estimator settles to the same **0.15 m** position RMSE as DAIML [4]; its extra whole-run error comes from the start-up transient, while its online fit converges.
+- **WIBA (Wind-magnitude-Invariant Bilinear Adaptation) matches DAIML (Domain Adversarially Invariant Meta-Learning) in a CFD-based simulator.** The Neural-Fly figure-8 [4] was flown in the CFD-based simulator [7] at wind (−9, 0, −1) m/s, with both the disturbance force and torque compensated. Our WIBA estimator settles to the same **0.15 m** position RMSE as DAIML [4]; its extra whole-run error comes from the start-up transient, while its online fit converges.
 
 <img src="readme_assets/images/figure8_cfd_daiml_vs_wiba.png" alt="Figure-8 tracking: DAIML vs WIBA, force + torque compensation" width="700"/>
 
@@ -21,7 +21,7 @@ This repository is the original development testbed for [5]. It flies multirotor
 
 The WIBA flight used the force-trained basis with its torque coefficients fitted online on the same basis; the WIBA model trained on force and torque together has not been flown yet.
 
-- **Force and torque from one learned basis.** Every estimator estimates the 6-D disturbance: the adaptive baseline, DAIML [4], our windowed GRU, and our WIBA (Wind-magnitude-Invariant Bilinear Adaptation). The learned ones can be trained on force and torque labels together.
+- **Force and torque from one learned basis.** Every estimator estimates the 6-D disturbance: the adaptive baseline, DAIML [4], our windowed GRU, and our WIBA. The learned ones can be trained on force and torque labels together.
 - **WIBA**, our basis-function model: the deployed network never sees the wind speed, and a bilinear coefficient fitted online carries the whole wind dependence. It therefore does not need to extrapolate to winds stronger than its training data.
 - **A rotor model that stays physical yet flexible.** The BEMT [6] airfoil profile is fitted to data with a bounded, knot-based correction. The result is lookup tables that give rotor force in winds up to 15 m/s fast enough for the control loop.
 
