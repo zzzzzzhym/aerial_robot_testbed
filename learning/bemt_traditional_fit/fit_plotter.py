@@ -261,3 +261,46 @@ class FitPlotter:
         fig_all.tight_layout()
 
         return per_figs, fig_all
+
+    @staticmethod
+    def plot_aero_coefficient_correction(aero_coeff, u: float = 30.0, chord: float = 0.025,
+                                         cl_limit: float = None, cd_limit: float = None):
+        """Plot a band-corrected airfoil profile against its classical base over the full angle of attack.
+
+        Shows the classical closed-form CL/CD (the rigid model), the corrected curves (classical +
+        piecewise-linear offsets interpolated between the adjustment knots), the knots themselves, and the
+        +-band each offset is bounded to during fitting.
+
+        Args:
+            aero_coeff: inflow_model.airfoil.aero_coeff.BandCorrectedAeroCoefficients
+            u, chord: relative speed [m/s] and chord [m] for the Reynolds-number term of CD
+            cl_limit, cd_limit: offset bands to shade; default to the fitting bounds in decision_var
+        """
+        from inflow_model.airfoil.aero_coeff import ClassicalAeroCoefficients
+        from learning.bemt_traditional_fit import decision_var
+        cl_limit = decision_var.BAND_CORRECTION_CL_LIMIT if cl_limit is None else cl_limit
+        cd_limit = decision_var.BAND_CORRECTION_CD_LIMIT if cd_limit is None else cd_limit
+        base = ClassicalAeroCoefficients(
+            cl_1=aero_coeff.cl_1, cl_2=aero_coeff.cl_2, alpha_0=aero_coeff.alpha_0, cd=aero_coeff.cd,
+            cd_0=aero_coeff.cd_0, cp=aero_coeff.cp, alpha_zero_lift=aero_coeff.alpha_zero_lift,
+            alpha_d_min=aero_coeff.alpha_d_min)
+        alpha = np.radians(np.linspace(-180.0, 180.0, 1441))
+        deg = np.degrees(alpha)
+        curves = [("$C_L$", base.get_cl(alpha), aero_coeff.get_cl(alpha), aero_coeff.cl_knots, cl_limit),
+                  ("$C_D$", base.get_cd(alpha, u, chord), aero_coeff.get_cd(alpha, u, chord),
+                   aero_coeff.cd_knots, cd_limit)]
+        fig, axs = plt.subplots(1, 2, figsize=(12, 4))
+        for ax, (name, classical, corrected, knots, limit) in zip(axs, curves):
+            ax.fill_between(deg, classical - limit, classical + limit, color="tab:blue", alpha=0.12,
+                            label=f"allowed band ($\\pm${limit})")
+            ax.plot(deg, classical, color="tab:blue", linestyle="--", label="classical (rigid)")
+            ax.plot(deg, corrected, color="tab:red", label="classical + fitted correction")
+            knot_values = np.interp(knots, alpha, corrected)
+            ax.plot(np.degrees(knots), knot_values, "o", color="tab:red", markersize=6, label="adjustment knots")
+            ax.set_xlabel(r"angle of attack $\alpha$ [deg]")
+            ax.set_ylabel(name)
+            ax.set_xticks(np.arange(-180, 181, 45))
+            ax.grid(True, alpha=0.4)
+        axs[0].legend(fontsize=9)
+        fig.tight_layout()
+        return fig
