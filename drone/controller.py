@@ -14,27 +14,42 @@ from drone import propeller
 
 
 class DisturbanceEstimatorChoice(enum.Enum):
-    """Which disturbance estimator feeds the closed-loop force compensation.
+    """Which disturbance estimator feeds the closed-loop force and torque compensation.
     All estimators are still stepped and logged every tick (shadow mode); only the selected
-    one is used for control in step_desired_force."""
+    one is used for control in step_desired_force / step_attitude_control."""
     BASELINE = enum.auto()      # pure-adaptive baseline (kernel = 1)
     PURE_DAIML = enum.auto()    # DAIML phi-net + adaptive a_hat
     BEMT = enum.auto()          # BEMT/SimpleNet fitted residual
     SEQUENCE = enum.auto()      # windowed sequence net (GRU / TCN / ResMLP)
-    BILINEAR = enum.auto()      # bilinear phi/a basis (magnitude-free phi + online RLS), force and torque
+    WIBA = enum.auto()          # Wind-magnitude-Invariant Bilinear Adaptation (WIBANet basis + online RLS)
 
 
 class DroneController(simulation.scenario.Controller):
     def __init__(self, drone: params.Multicopter) -> None:
         # config
+        # DAIML force-only phi (closed-loop validated in the external sim); its torque axes reuse this phi.
+        # v1 = one shared phi trained on force + torque labels (better offline, not yet flown in closed loop;
+        # retrained DAIML phis vary a lot in closed loop -- see claude/neural_fly/WORKLOG.md)
         disturbance_model_name = "wind_free_space_training_cfd_daiml"
+        # disturbance_model_name = "wind_free_space_training_cfd_daiml_shared"  # v1
         bemt_disturbance_model_name = "wind_free_space_training_cfd_our_proposal_simplenet"
         # bemt_disturbance_model_name = "wind_free_space_training_in_house_sim_bemt"
         # bemt_disturbance_model_name = "wind_near_wall_bemt_fitting"
         # windowed sequence model (GRU/TCN/ResMLP) used by the sequence disturbance estimator
         sequence_disturbance_model_name = "wind_free_space_training_cfd_our_proposal_gru"
-        # bilinear phi/a basis model (phi reused for torque) used by the bilinear disturbance estimator
-        bilinear_disturbance_model_name = "wind_free_space_our_proposal_bilinear_basis"
+        # sequence_disturbance_model_name = "wind_free_space_training_cfd_our_proposal_gru_force_torque"  # force + torque labels
+        # disturbance torque: v1 = the model above trained with force + torque labels (one shared phi);
+        # v2 = a separate torque model, named here (None: torque from the model above). v2 torque inputs
+        # contain every term of the sensed torque, so it mostly reconstructs the measurement (see
+        # claude/neural_fly/WORKLOG.md).
+        daiml_torque_model_name = None
+        # daiml_torque_model_name = "wind_free_space_training_cfd_daiml_torque"  # v2, with the force-only phi
+        # WIBA (Wind-magnitude-Invariant Bilinear Adaptation): v1 (default) = one shared WIBANet basis for
+        # force + torque; v2 = force-only basis + separate torque basis
+        wiba_disturbance_model_name = "wind_free_space_our_proposal_wiba_shared"
+        wiba_torque_model_name = None
+        # wiba_disturbance_model_name = "wind_free_space_our_proposal_wiba_force"  # v2 force basis
+        # wiba_torque_model_name = "wind_free_space_our_proposal_wiba_torque"      # v2 torque basis
         # propeller_lookup_table_name = "apc_8x6_with_trail"
         # propeller_lookup_table_name = "apc_8x6_fitted_in_noise_and_vibration"
         # propeller_lookup_table_name = "p600"
@@ -42,7 +57,9 @@ class DroneController(simulation.scenario.Controller):
         # propeller_lookup_table_name = "p600_single_rotor_quadratic"
         # select the closed-loop estimator here; the rest run in shadow (stepped + logged)
         self.disturbance_estimator_choice = DisturbanceEstimatorChoice.SEQUENCE
-        self.is_compensating_torque_disturbance = False  # subtract the selected estimator's torque estimate (low-passed) in attitude control
+        # torque compensation: subtract the selected estimator's disturbance torque in attitude control.
+        # False -> the torque compensation is 0, but every estimator (incl. its torque) still runs and logs.
+        self.is_compensating_torque_disturbance = True
         self.is_using_inflow_model = True
         print("DroneController: using inflow model: ", self.is_using_inflow_model)
         print("DroneController: closed-loop disturbance estimator: ", self.disturbance_estimator_choice.name)
@@ -70,7 +87,7 @@ class DroneController(simulation.scenario.Controller):
         self.force_motor_desired = np.array([0.0, 0.0, 0.0, 0.0])   # motor thrust in body frame, positive in z direction of body frame
         self.force_motor_available = np.array([0.0, 0.0, 0.0, 0.0])
         self.rotation_speed = np.array([0.0, 0.0, 0.0, 0.0])
-        self.disturbance_estimator = disturbance_estimator.DisturbanceEstimator(disturbance_model_name, 0.01)
+        self.disturbance_estimator = disturbance_estimator.DisturbanceEstimator(disturbance_model_name, 0.01, daiml_torque_model_name)
         self.f_disturb = np.array([0.0, 0.0, 0.0])
         self.torque_disturb = np.array([0.0, 0.0, 0.0])        
         self.baseline_disturbance_estimator = disturbance_estimator.BaselineDisturbanceEstimator(0.01)
@@ -82,9 +99,9 @@ class DroneController(simulation.scenario.Controller):
         self.sequence_disturbance_estimator = disturbance_estimator.SequenceNetDisturbanceEstimator(sequence_disturbance_model_name, 0.01)
         self.f_disturb_seq = np.array([0.0, 0.0, 0.0])
         self.torque_disturb_seq = np.array([0.0, 0.0, 0.0])
-        self.bilinear_disturbance_estimator = disturbance_estimator.BilinearBasisDisturbanceEstimator(bilinear_disturbance_model_name, 0.01)
-        self.f_disturb_bilinear = np.array([0.0, 0.0, 0.0])
-        self.torque_disturb_bilinear = np.array([0.0, 0.0, 0.0])
+        self.wiba_disturbance_estimator = disturbance_estimator.WIBADisturbanceEstimator(wiba_disturbance_model_name, 0.01, wiba_torque_model_name)
+        self.f_disturb_wiba = np.array([0.0, 0.0, 0.0])
+        self.torque_disturb_wiba = np.array([0.0, 0.0, 0.0])
         self.propeller_force_table = propeller_lookup_table.PropellerLookupTable.Reader(propeller_lookup_table_name)
         self.propeller = propeller.apc_8x6
         self.is_warmed_up = False
@@ -97,9 +114,9 @@ class DroneController(simulation.scenario.Controller):
         self.b_2d_norm_min = 1e-3   # minimum norm to avoid singularity
         self.max_torque = 10.0  # maximum torque
         self.max_torque_disturb_compensation = 3.0  # disturbance compensation torque saturation
-        # low-pass on the torque compensation: the estimate also absorbs commanded-vs-achieved torque (motor lag,
-        # saturation); feeding that back unfiltered is positive feedback. Wind moments are slow.
-        self.torque_disturb_compensation_time_constant = 0.3  # [s]
+        # first-order low-pass on the torque compensation: the sensed torque uses the commanded torque, so
+        # the estimate also absorbs motor lag / saturation; feeding that back unfiltered is positive feedback.
+        self.torque_disturb_compensation_time_constant = 0.3  # [s] (wind moments are slow)
         self.torque_disturb_compensation_dt = 0.01  # [s] controller step, same as the estimators' dt
         self.torque_disturb_compensation = np.array([0.0, 0.0, 0.0])
 
@@ -123,8 +140,9 @@ class DroneController(simulation.scenario.Controller):
             "f_disturb_est_base":      None,
             "f_disturb_est_bemt":      None,
             "f_disturb_est_seq":       None,
-            "f_disturb_est_bilinear":  None,
+            "f_disturb_est_wiba":      None,
             "f_disturb_sensed_raw":    None,
+            "torque_disturb_sensed_raw": None,
             "torque_ctrl_input":       None,
             "torque_feedback":         None,
             "torque_coriolis":         None,
@@ -134,7 +152,7 @@ class DroneController(simulation.scenario.Controller):
             "torque_disturb_est_base": None,
             "torque_disturb_est_bemt": None,
             "torque_disturb_est_seq":  None,
-            "torque_disturb_est_bilinear": None,
+            "torque_disturb_est_wiba": None,
             "omega_desired":           None,
             "pose_desired":            None,
             "pose_desired_dot":        None,
@@ -171,11 +189,13 @@ class DroneController(simulation.scenario.Controller):
 
     def step_disturbance_estimator(self, sensor_data: simulation.interface.SensorData):
         # tracking_error = np.zeros(6)  # assume no tracking error term in disturbance estimator
-        tracking_error = np.hstack((self.e_v, np.zeros(3)))
-        # DAIML adapts its torque axes on the same phi basis; when its torque estimate is fed back, e_omega
-        # (previous step) is the composite tracking error for torque, as e_v is for force
-        tracking_error_daiml = np.hstack((self.e_v, self.e_omega if self.is_compensating_torque_disturbance else np.zeros(3)))
-        self._log("f_disturb_sensed_raw", self.get_sensed_disturbance(sensor_data)[0:3])
+        # composite tracking error: e_v for force; e_omega (previous step) for torque, only when the
+        # torque estimate is fed back (otherwise the torque axes adapt on the measurement alone)
+        e_omega = self.e_omega if self.is_compensating_torque_disturbance else np.zeros(3)
+        tracking_error = np.hstack((self.e_v, e_omega))
+        sensed_disturbance = self.get_sensed_disturbance(sensor_data)
+        self._log("f_disturb_sensed_raw", sensed_disturbance[0:3])
+        self._log("torque_disturb_sensed_raw", sensed_disturbance[3:6])
         self.disturbance_estimator.step_disturbance(
             sensor_data.position,
             sensor_data.v,
@@ -188,7 +208,8 @@ class DroneController(simulation.scenario.Controller):
                       sensor_data.rotors.rotors[2].rotation_speed,
                       sensor_data.rotors.rotors[3].rotation_speed]),
             self.get_sensed_disturbance(sensor_data),
-            tracking_error_daiml
+            tracking_error,
+            sensor_data.omega_dot,
         )
         self.f_disturb = self.disturbance_estimator.get_disturbance_force()
         self.torque_disturb = self.disturbance_estimator.get_disturbance_torque()
@@ -256,20 +277,30 @@ class DroneController(simulation.scenario.Controller):
         self._log("f_disturb_est_seq", self.f_disturb_seq)
         self._log("torque_disturb_est_seq", self.torque_disturb_seq)
 
-        # bilinear phi/a basis: phi from a window of magnitude-free features (see
-        # learning.bilinear_basis_model.basis_frame_from_fields); force and torque coefficients by online RLS
-        bilinear_fields = {"q": sensor_data.q, "v": sensor_data.v, "sensed_omega": sensor_data.omega}
+        # WIBA: basis from a window of magnitude-free features (learning.wiba_model.basis_frame_from_fields),
+        # plus the torque basis' extra fields; force and torque coefficients by online RLS
+        wiba_fields = {"q": sensor_data.q, "v": sensor_data.v, "sensed_omega": sensor_data.omega,
+                       "omega_dot_body": sensor_data.omega_dot, "torque_ctrl_input_prev": self.torque}
         for i, rotor in enumerate(sensor_data.rotors.rotors):
-            bilinear_fields[f"rotor_{i}_rotation_spd"] = rotor.rotation_speed
-            bilinear_fields[f"rotor_{i}_sensed_wind_velocity"] = rotor.sensed_wind_velocity
-            bilinear_fields[f"rotor_{i}_local_wind_velocity"] = rotor.local_wind_velocity
-            bilinear_fields[f"rotor_{i}_velocity"] = rotor.velocity_inertial_frame
-        self.bilinear_disturbance_estimator.step_disturbance(
-            bilinear_fields, self.get_sensed_disturbance(sensor_data), tracking_error)
-        self.f_disturb_bilinear = self.bilinear_disturbance_estimator.get_disturbance_force()
-        self.torque_disturb_bilinear = self.bilinear_disturbance_estimator.get_disturbance_torque()
-        self._log("f_disturb_est_bilinear", self.f_disturb_bilinear)
-        self._log("torque_disturb_est_bilinear", self.torque_disturb_bilinear)
+            wiba_fields[f"rotor_{i}_rotation_spd"] = rotor.rotation_speed
+            wiba_fields[f"rotor_{i}_sensed_wind_velocity"] = rotor.sensed_wind_velocity
+            wiba_fields[f"rotor_{i}_local_wind_velocity"] = rotor.local_wind_velocity
+            wiba_fields[f"rotor_{i}_velocity"] = rotor.velocity_inertial_frame
+        self.wiba_disturbance_estimator.step_disturbance(wiba_fields, sensed_disturbance, tracking_error)
+        self.f_disturb_wiba = self.wiba_disturbance_estimator.get_disturbance_force()
+        self.torque_disturb_wiba = self.wiba_disturbance_estimator.get_disturbance_torque()
+        self._log("f_disturb_est_wiba", self.f_disturb_wiba)
+        self._log("torque_disturb_est_wiba", self.torque_disturb_wiba)
+
+    def get_selected_disturbance(self) -> tuple[np.ndarray, np.ndarray]:
+        """(force, torque) disturbance estimate of the closed-loop estimator, body frame."""
+        match self.disturbance_estimator_choice:
+            case DisturbanceEstimatorChoice.BASELINE:   return self.f_disturb_base, self.torque_disturb_base
+            case DisturbanceEstimatorChoice.PURE_DAIML: return self.f_disturb, self.torque_disturb
+            case DisturbanceEstimatorChoice.BEMT:       return self.f_disturb_bemt, self.torque_disturb_bemt
+            case DisturbanceEstimatorChoice.SEQUENCE:   return self.f_disturb_seq, self.torque_disturb_seq
+            case DisturbanceEstimatorChoice.WIBA:       return self.f_disturb_wiba, self.torque_disturb_wiba
+            case _: raise ValueError(f"unhandled estimator choice: {self.disturbance_estimator_choice}")
 
     def get_predicted_air_force(self, sensor_data: simulation.interface.SensorData):
         """Get predicted air force and torque on drone from propeller lookup table.
@@ -322,13 +353,7 @@ class DroneController(simulation.scenario.Controller):
         f_feedback = utils.saturate_vector_norm(f_feedback, self.max_f_feedback)
 
         f_disturb_compensation = np.array([0.0, 0.0, 0.0])
-        match self.disturbance_estimator_choice:
-            case DisturbanceEstimatorChoice.BASELINE:   f_disturb_selected = self.f_disturb_base
-            case DisturbanceEstimatorChoice.PURE_DAIML: f_disturb_selected = self.f_disturb
-            case DisturbanceEstimatorChoice.BEMT:       f_disturb_selected = self.f_disturb_bemt
-            case DisturbanceEstimatorChoice.SEQUENCE:   f_disturb_selected = self.f_disturb_seq
-            case DisturbanceEstimatorChoice.BILINEAR:   f_disturb_selected = self.f_disturb_bilinear
-            case _: raise ValueError(f"unhandled estimator choice: {self.disturbance_estimator_choice}")
+        f_disturb_selected, _ = self.get_selected_disturbance()
         f_disturb_compensation = -sensor_data.pose@f_disturb_selected # add disturbance force
 
         f_disturb_compensation = utils.saturate_vector_norm(f_disturb_compensation, self.max_f_disturb_compensation)
@@ -426,17 +451,12 @@ class DroneController(simulation.scenario.Controller):
 
 
     def get_torque_disturb_compensation(self) -> np.ndarray:
-        """Body-frame torque cancelling the selected estimator's disturbance torque (zero if disabled).
-        Sensed disturbance torque = J*omega_dot + omega x J*omega - torque, so compensation = -estimate."""
+        """Body-frame torque cancelling the selected estimator's disturbance torque, saturated; zero if
+        torque compensation is off. Sensed disturbance torque = J*omega_dot + omega x J*omega - torque,
+        so the compensation is -estimate."""
         if not self.is_compensating_torque_disturbance:
             return np.zeros(3)
-        match self.disturbance_estimator_choice:
-            case DisturbanceEstimatorChoice.BASELINE:   torque_disturb_selected = self.torque_disturb_base
-            case DisturbanceEstimatorChoice.PURE_DAIML: torque_disturb_selected = self.torque_disturb
-            case DisturbanceEstimatorChoice.BEMT:       torque_disturb_selected = self.torque_disturb_bemt
-            case DisturbanceEstimatorChoice.SEQUENCE:   torque_disturb_selected = self.torque_disturb_seq
-            case DisturbanceEstimatorChoice.BILINEAR:   torque_disturb_selected = self.torque_disturb_bilinear
-            case _: raise ValueError(f"unhandled estimator choice: {self.disturbance_estimator_choice}")
+        _, torque_disturb_selected = self.get_selected_disturbance()
         return utils.saturate_vector_norm(-torque_disturb_selected, self.max_torque_disturb_compensation)
 
     def step_torque_disturb_compensation(self) -> np.ndarray:

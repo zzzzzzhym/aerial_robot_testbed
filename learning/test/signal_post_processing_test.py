@@ -88,5 +88,72 @@ class TestSignalPostProcessing(unittest.TestCase):
         pd.testing.assert_series_equal(df1[spp.WIND_MAGNITUDE], df2[spp.WIND_MAGNITUDE])
 
 
+
+class TestDisturbanceTorqueColumns(unittest.TestCase):
+    """torque_disturb_sensed_raw must follow the controller's sensed-torque definition (body frame)."""
+
+    def _frame(self, n=4):
+        import drone.parameters as params
+        rng = np.random.default_rng(0)
+        angle = 0.3
+        q = [np.cos(angle/2), 0.0, 0.0, np.sin(angle/2)]          # yaw 0.3 rad, [w,x,y,z]
+        df = pd.DataFrame({
+            "q": [str(list(q))] * n,
+            "sensed_omega": [str(list(rng.normal(size=3))) for _ in range(n)],
+            "omega_dot": [str(list(rng.normal(size=3))) for _ in range(n)],
+            "torque_ctrl_input": [str(list(rng.normal(size=3))) for _ in range(n)],
+        })
+        return df, params.P600(), angle
+
+    def test_formula_frame_and_one_step_shift(self):
+        df, drone_params, angle = self._frame()
+        cols = spp.compute_disturbance_torque_columns(df, drone_params)
+        J = drone_params.inertia
+        Rz = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1]])
+        omega = spp._vector_column(df, "sensed_omega")
+        omega_dot_world = spp._vector_column(df, "omega_dot")
+        torque = spp._vector_column(df, "torque_ctrl_input")
+        for k in range(len(df)):
+            omega_dot_body = Rz.T @ omega_dot_world[k]
+            torque_prev = torque[k - 1] if k > 0 else np.zeros(3)
+            expected = J @ omega_dot_body + np.cross(omega[k], J @ omega[k]) - torque_prev
+            np.testing.assert_allclose(cols[spp.TORQUE_DISTURB][k], expected, atol=1e-12)
+            np.testing.assert_allclose(cols[spp.OMEGA_DOT_BODY][k], omega_dot_body, atol=1e-12)
+            np.testing.assert_allclose(cols[spp.TORQUE_CTRL_PREV][k], torque_prev, atol=1e-12)
+
+    def test_matches_controller_sensed_torque(self):
+        """Same numbers as DroneController.get_sensed_disturbance given that step's signals."""
+        from unittest.mock import MagicMock
+        from drone.controller import DroneController
+        df, drone_params, angle = self._frame()
+        cols = spp.compute_disturbance_torque_columns(df, drone_params)
+        Rz = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1]])
+        controller = DroneController.__new__(DroneController)
+        controller.params = drone_params
+        controller.f = np.zeros(3)
+        k = 2
+        controller.torque = spp._vector_column(df, "torque_ctrl_input")[k - 1]     # previous step's torque
+        sensor = MagicMock()
+        sensor.pose = Rz; sensor.v_dot = np.zeros(3)
+        sensor.omega = spp._vector_column(df, "sensed_omega")[k]
+        sensor.omega_dot = Rz.T @ spp._vector_column(df, "omega_dot")[k]        # body frame in the sensor
+        np.testing.assert_allclose(controller.get_sensed_disturbance(sensor)[3:6], cols[spp.TORQUE_DISTURB][k], atol=1e-12)
+
+    def test_csv_augmentation_is_idempotent(self):
+        df, drone_params, _ = self._frame()
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "t.csv")
+        df.to_csv(path, index=False)
+        spp.augment_disturbance_torque_csv(path, drone_params)
+        first = pd.read_csv(path)
+        spp.augment_disturbance_torque_csv(path, drone_params)
+        second = pd.read_csv(path)
+        self.assertEqual(list(first.columns), list(second.columns))
+        for name in spp.TORQUE_COLUMNS:
+            self.assertIn(name, second.columns)
+        pd.testing.assert_frame_equal(first, second)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

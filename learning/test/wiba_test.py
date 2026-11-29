@@ -1,20 +1,21 @@
 """Unit tests for the deployable bilinear-basis disturbance handler (STEP 7).
 
-Covers the correctness-critical pieces of learning/bilinear_basis_model.py:
+Covers the correctness-critical pieces of learning/wiba_model.py:
   1. quat_to_R: known quaternion + orthonormality.
   2. Feature CONTRACT: the per-frame dict feature builder (basis_frame_from_fields, used at
      deployment) must exactly match the vectorized training feature builder
-     (bilinear_basis_trainer.basis_features) on real CSV rows -- otherwise train/deploy diverge.
+     (wiba_trainer.basis_features) on real CSV rows -- otherwise train/deploy diverge.
   3. The flow-DIRECTION block is a unit vector and carries no magnitude (scaling the background
      wind relative vector leaves it unchanged); the wind magnitude never enters the frame.
   4. Streaming estimator: predict/adapt shapes, and RLS converges on a synthetic linear target.
   5. Shared-P RLS == three independent per-axis RLS filters (the equivalence the module relies on).
-  6. Torque on the same basis: starts at zero, converges on a linear target, leaves force untouched.
+  6. Torque: labels (force / force+torque / torque) and extra per-frame fields in the checkpoint,
+     torque on the force basis, the trainer's v1 (shared) / v2 (torque) variants end to end on a tiny set.
 
 Run from the repo root:
-    python -m unittest learning.test.bilinear_basis_test
+    python -m unittest learning.test.wiba_test
 or directly:
-    python learning/test/bilinear_basis_test.py
+    python learning/test/wiba_test.py
 """
 import os
 import sys
@@ -28,8 +29,8 @@ import torch
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, REPO)
 
-from learning.bilinear_basis_model import (
-    quat_to_R, basis_frame_from_fields, BilinearBasisNet, BilinearBasisEstimator,
+from learning.wiba_model import (
+    quat_to_R, basis_frame_from_fields, frame_from_fields, WIBANet, WIBAEstimator,
     BASIS_FRAME_DIM,
 )
 
@@ -58,7 +59,7 @@ class TestFeatureContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import pandas as pd
-        from learning.bilinear_basis_trainer import basis_features  # vectorized (training path)
+        from learning.wiba_trainer import basis_features  # vectorized (training path)
         cls.basis_features = staticmethod(basis_features)
         files = sorted(glob.glob(os.path.join(TRAIN, "*.csv")))
         if not files:
@@ -81,6 +82,19 @@ class TestFeatureContract(unittest.TestCase):
             fv[f"rotor_{r}_local_wind_velocity"] = a(f"rotor_{r}_local_wind_velocity")[i]
             fv[f"rotor_{r}_velocity"] = a(f"rotor_{r}_velocity")[i]
         return fv
+
+    def test_extra_fields_match_vectorized(self):
+        from learning.wiba_trainer import frame_features, TORQUE_EXTRA_FIELDS
+        if "omega_dot_body" not in self.df.columns:
+            self.skipTest("torque columns not generated (learning.signal_post_processing --torque-only)")
+        Xvec = frame_features(self.df, TORQUE_EXTRA_FIELDS)
+        self.assertEqual(Xvec.shape[1], BASIS_FRAME_DIM + 6)
+        for i in [0, 1, 250, len(self.df) - 1]:
+            fv = self._row_fields(i)
+            for name, _ in TORQUE_EXTRA_FIELDS:
+                col = self.df[name]
+                fv[name] = np.array(self.literal_eval(col.iloc[i]))
+            np.testing.assert_allclose(frame_from_fields(fv, TORQUE_EXTRA_FIELDS), Xvec[i], atol=1e-9)
 
     def test_frame_dim(self):
         f = basis_frame_from_fields(self._row_fields(0))
@@ -110,7 +124,7 @@ class TestFeatureContract(unittest.TestCase):
 
 def _make_ckpt(path, window=4, K=6, frame_dim=BASIS_FRAME_DIM, width=32, blocks=2):
     torch.manual_seed(0)
-    net = BilinearBasisNet(window * frame_dim, K, width=width, blocks=blocks)
+    net = WIBANet(window * frame_dim, K, width=width, blocks=blocks)
     in_dim = window * frame_dim
     pkg = {
         "net": net.state_dict(),
@@ -140,14 +154,14 @@ class TestEstimator(unittest.TestCase):
         _make_ckpt(self.ckpt)
 
     def test_predict_adapt_shapes(self):
-        est = BilinearBasisEstimator(self.ckpt, lam_ff=0.99, p0=10.0)
-        p = est.step(_fields(1), measured_disturbance_force=np.array([1.0, 2.0, 3.0]))
+        est = WIBAEstimator(self.ckpt, lam_ff=0.99, p0=10.0)
+        p = est.step(_fields(1), measured=np.array([1.0, 2.0, 3.0]))
         self.assertEqual(p.shape, (3,))
         np.testing.assert_array_equal(est.get_disturbance_force(), p)
 
     def test_rls_converges_on_linear_target(self):
         """With a fixed basis, a constant true a* makes f = phi @ a*; RLS must recover it."""
-        est = BilinearBasisEstimator(self.ckpt, lam_ff=1.0, p0=1e3)   # pure RLS, diffuse prior
+        est = WIBAEstimator(self.ckpt, lam_ff=1.0, p0=1e3)   # pure RLS, diffuse prior
         rng = np.random.default_rng(0)
         a_true = rng.normal(size=(est.K + 1, 3))
         errs = []
@@ -164,7 +178,7 @@ class TestEstimator(unittest.TestCase):
 
     def test_shared_P_equals_per_axis(self):
         """Shared-P matrix RLS == three independent per-axis RLS (module's efficiency claim)."""
-        est = BilinearBasisEstimator(self.ckpt, lam_ff=0.97, p0=5.0)
+        est = WIBAEstimator(self.ckpt, lam_ff=0.97, p0=5.0)
         # independent per-axis reference
         d = est.K + 1
         a_ax = [np.zeros(d) for _ in range(3)]
@@ -185,43 +199,103 @@ class TestEstimator(unittest.TestCase):
         np.testing.assert_allclose(est.a, ref, atol=1e-9)
 
 
+def _make_labeled_ckpt(path, labels, extra_fields=(), window=4, K=6, width=32, blocks=2):
+    torch.manual_seed(0)
+    frame_dim = BASIS_FRAME_DIM + sum(len(d) for _, d in extra_fields)
+    net = WIBANet(window * frame_dim, K, width=width, blocks=blocks)
+    in_dim = window * frame_dim
+    torch.save({"net": net.state_dict(), "x_mean": np.zeros(in_dim, np.float32), "x_scale": np.ones(in_dim, np.float32),
+                "a0": np.zeros((K + 1, 3 * len(labels)), np.float32), "window": window, "K": K,
+                "frame_dim": frame_dim, "width": width, "blocks": blocks,
+                "labels": list(labels), "extra_fields": [(n, list(d)) for n, d in extra_fields]}, path)
+
+
 class TestEstimatorTorque(unittest.TestCase):
-    """Torque reuses the force basis: tau = phi @ a_torque, a_torque by the same (shared-P) RLS."""
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.ckpt = os.path.join(self.tmp, "ckpt.pth")
-        _make_ckpt(self.ckpt)
 
-    def test_torque_starts_at_zero(self):
-        est = BilinearBasisEstimator(self.ckpt)
+    def test_legacy_checkpoint_is_force_only(self):
+        ckpt = os.path.join(self.tmp, "legacy.pth"); _make_ckpt(ckpt)
+        est = WIBAEstimator(ckpt)
+        self.assertEqual(est.labels, ("force",))
         est.predict(_fields(0))
         np.testing.assert_array_equal(est.get_disturbance_torque(), np.zeros(3))
 
-    def test_force_unchanged_by_torque_adaptation(self):
-        with_torque = BilinearBasisEstimator(self.ckpt, lam_ff=0.97, p0=5.0)
-        force_only = BilinearBasisEstimator(self.ckpt, lam_ff=0.97, p0=5.0)
+    def test_torque_on_basis_starts_at_zero_and_keeps_force(self):
+        ckpt = os.path.join(self.tmp, "legacy.pth"); _make_ckpt(ckpt)
+        with_torque = WIBAEstimator(ckpt, lam_ff=0.97, p0=5.0, add_torque_on_basis=True)
+        force_only = WIBAEstimator(ckpt, lam_ff=0.97, p0=5.0)
+        self.assertEqual(with_torque.labels, ("force", "torque"))
+        with_torque.predict(_fields(0))
+        np.testing.assert_array_equal(with_torque.get_disturbance_torque(), np.zeros(3))
         rng = np.random.default_rng(7)
         for t in range(50):
-            fv = _fields(t)
             f, tq = rng.normal(size=3), rng.normal(size=3)
-            with_torque.step(fv, measured_disturbance_force=f, measured_disturbance_torque=tq)
-            force_only.step(fv, measured_disturbance_force=f)
-        np.testing.assert_array_equal(with_torque.a, force_only.a)
-        np.testing.assert_array_equal(with_torque.P, force_only.P)
-        np.testing.assert_array_equal(force_only.a_torque, np.zeros_like(force_only.a_torque))
+            with_torque.step(_fields(t), with_torque.measurement_for_labels(f, tq))
+            force_only.step(_fields(t), f)
+        np.testing.assert_allclose(with_torque.a[:, :3], force_only.a, atol=1e-12)
+        np.testing.assert_allclose(with_torque.P, force_only.P, atol=1e-12)
 
-    def test_torque_rls_converges_on_linear_target(self):
-        est = BilinearBasisEstimator(self.ckpt, lam_ff=1.0, p0=1e3)
+    def test_measurement_order_follows_labels(self):
+        ckpt = os.path.join(self.tmp, "torque.pth"); _make_labeled_ckpt(ckpt, ("torque",))
+        est = WIBAEstimator(ckpt)
+        np.testing.assert_array_equal(est.measurement_for_labels([1, 2, 3], [4, 5, 6]), [4, 5, 6])
+        ckpt = os.path.join(self.tmp, "shared.pth"); _make_labeled_ckpt(ckpt, ("force", "torque"))
+        est = WIBAEstimator(ckpt)
+        np.testing.assert_array_equal(est.measurement_for_labels([1, 2, 3], [4, 5, 6]), [1, 2, 3, 4, 5, 6])
+
+    def test_torque_rls_converges_with_extra_fields(self):
+        extra = [("omega_dot_body", [0, 1, 2])]
+        ckpt = os.path.join(self.tmp, "torque.pth"); _make_labeled_ckpt(ckpt, ("torque",), extra)
+        est = WIBAEstimator(ckpt, lam_ff=1.0, p0=1e3)
+        self.assertEqual(est.frame_dim, BASIS_FRAME_DIM + 3)
         rng = np.random.default_rng(1)
         a_true = rng.normal(size=(est.K + 1, 3))
         errs = []
         for t in range(400):
-            fv = _fields(t)
+            fv = _fields(t); fv["omega_dot_body"] = rng.normal(size=3)
             est.predict(fv)
-            tq = est._phi_cur @ a_true
-            errs.append(np.linalg.norm(est.get_disturbance_torque() - tq))
-            est.adapt(np.zeros(3), tq)
+            y = est._phi_cur @ a_true
+            errs.append(np.linalg.norm(est.get_disturbance_torque() - y))
+            est.adapt(y)
         self.assertLess(np.mean(errs[-20:]), 5e-3)
+        np.testing.assert_array_equal(est.get_disturbance_force(), np.zeros(3))
+
+
+class TestTrainerVariants(unittest.TestCase):
+    """v1 (shared) and v2 (torque) trainer variants end to end on a tiny copy of the training data."""
+    @classmethod
+    def setUpClass(cls):
+        import pandas as pd
+        files = sorted(glob.glob(os.path.join(TRAIN, "*.csv")))[:2]
+        if not files or "torque_disturb_sensed_raw" not in pd.read_csv(files[0], nrows=1).columns:
+            raise unittest.SkipTest("training CSVs with torque columns not present")
+        cls.tmp = tempfile.mkdtemp()
+        for i, f in enumerate(files):
+            pd.read_csv(f).head(120).to_csv(os.path.join(cls.tmp, f"c{i}.csv"), index=False)
+
+    def _train(self, variant):
+        from learning import wiba_trainer
+        v = wiba_trainer.VARIANTS[variant]
+        out = os.path.join(self.tmp, variant + ".pth")
+        wiba_trainer.train_and_save(train_dir=self.tmp, out_path=out, seeds=(0,), epochs=2, verbose=False,
+                                    labels=v["labels"], extra_fields=v["extra_fields"])
+        return WIBAEstimator(out)
+
+    def test_shared_variant(self):
+        est = self._train("shared")
+        self.assertEqual(est.labels, ("force", "torque"))
+        self.assertEqual(est.a0.shape, (est.K + 1, 6))
+        est.predict(_fields(3))
+        self.assertEqual(est.pred.shape, (6,))
+
+    def test_torque_variant(self):
+        est = self._train("torque")
+        self.assertEqual(est.labels, ("torque",))
+        self.assertEqual(est.frame_dim, BASIS_FRAME_DIM + 6)
+        fv = _fields(3); fv["omega_dot_body"] = np.ones(3); fv["torque_ctrl_input_prev"] = np.ones(3)
+        est.predict(fv)
+        self.assertEqual(est.get_disturbance_torque().shape, (3,))
 
 
 if __name__ == "__main__":

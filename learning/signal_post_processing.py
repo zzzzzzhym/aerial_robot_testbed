@@ -12,10 +12,19 @@ Columns written (existing columns preserved; these are overwritten if present):
   - wind_body_direction : unit background-wind vector in the body (shared_r_disk) frame [3].
   - rotor_{r}_v_i       : per-rotor induced velocity (signed downwash scalar, m/s) from the lookup
                           table -- the physical inflow, in-domain even at an OOD background wind.
+  Disturbance-torque columns (also available standalone via augment_disturbance_torque_folder, which
+  needs no lookup table / BEMT model):
+  - torque_disturb_sensed_raw : sensed disturbance torque in BODY frame, the same definition the
+                          controller uses online (DroneController.get_sensed_disturbance):
+                          J*omega_dot + omega x J*omega - torque_ctrl_input(previous step).
+  - omega_dot_body      : body-frame angular acceleration R^T * omega_dot (omega_dot is logged in
+                          the inertial frame).
+  - torque_ctrl_input_prev : control torque of the previous step (what the estimator sees at step k).
 
 Usage (from repo root):
     python -m learning.signal_post_processing \
         wind_free_space_training_cfd_our_proposal wind_free_space_test_cfd_our_proposal
+    python -m learning.signal_post_processing --torque-only wind_free_space_training_cfd_daiml
 or programmatically:
     SignalPostProcessor().augment_folder("wind_free_space_test_cfd_our_proposal")
 
@@ -25,6 +34,8 @@ traditional-fitting folder. It still REUSES the fit code via imports.
 """
 import os
 import sys
+
+from ast import literal_eval
 
 import numpy as np
 import pandas as pd
@@ -36,13 +47,63 @@ import inflow_model.propeller_lookup_table as propeller_lookup_table
 from drone import parameters
 from learning.bemt_traditional_fit.bemt_model import BemtModel
 from learning.bemt_traditional_fit.fitting_config import FittingConfig
+from learning.wiba_model import quat_to_R
 
 # Column names this layer owns (idempotent overwrite set).
 WIND_MAGNITUDE = "wind_magnitude"
 WIND_BODY_DIRECTION = "wind_body_direction"
 ROTOR_V_I = [f"rotor_{r}_v_i" for r in range(4)]
 RESIDUAL = "f_residual"
-GENERATED_COLUMNS = [RESIDUAL, WIND_MAGNITUDE, WIND_BODY_DIRECTION, *ROTOR_V_I]
+TORQUE_DISTURB = "torque_disturb_sensed_raw"
+OMEGA_DOT_BODY = "omega_dot_body"
+TORQUE_CTRL_PREV = "torque_ctrl_input_prev"
+TORQUE_COLUMNS = [TORQUE_DISTURB, OMEGA_DOT_BODY, TORQUE_CTRL_PREV]
+GENERATED_COLUMNS = [RESIDUAL, WIND_MAGNITUDE, WIND_BODY_DIRECTION, *ROTOR_V_I, *TORQUE_COLUMNS]
+
+
+def _vector_column(df: pd.DataFrame, name: str) -> np.ndarray:
+    """[N, d] array from a CSV column holding stringified lists (or already-parsed lists)."""
+    values = df[name]
+    if isinstance(values.iloc[0], str):
+        values = values.apply(literal_eval)
+    return np.array(values.to_list(), dtype=float).reshape(len(df), -1)
+
+
+def compute_disturbance_torque_columns(df: pd.DataFrame, drone_params=None) -> dict:
+    """Body-frame disturbance-torque label and the torque-related inputs (see module doc).
+
+    Uses the logged q (body->world), sensed_omega (body, as the controller sees it), omega_dot
+    (inertial) and torque_ctrl_input (body, logged AFTER the control step, so the torque acting during
+    step k is row k-1; row 0 uses 0, the controller's initial torque)."""
+    drone_params = drone_params or parameters.P600()
+    J = np.asarray(drone_params.inertia, dtype=float)
+    R = quat_to_R(_vector_column(df, "q"))
+    omega = _vector_column(df, "sensed_omega")
+    omega_dot_body = np.einsum("nji,nj->ni", R, _vector_column(df, "omega_dot"))
+    torque_ctrl = _vector_column(df, "torque_ctrl_input")
+    torque_prev = np.vstack([np.zeros((1, 3)), torque_ctrl[:-1]])
+    torque_disturb = omega_dot_body @ J.T + np.cross(omega, omega @ J.T) - torque_prev
+    return {TORQUE_DISTURB: torque_disturb.tolist(),
+            OMEGA_DOT_BODY: omega_dot_body.tolist(),
+            TORQUE_CTRL_PREV: torque_prev.tolist()}
+
+
+def augment_disturbance_torque_csv(path: str, drone_params=None) -> dict:
+    """Append (or overwrite) the disturbance-torque columns on one CSV."""
+    df = pd.read_csv(path)
+    cols = compute_disturbance_torque_columns(df, drone_params)
+    for name, values in cols.items():
+        df[name] = values
+    df.to_csv(path, index=False, float_format="%.17f")
+    return cols
+
+
+def augment_disturbance_torque_folder(subfolder: str, drone_params=None) -> None:
+    """Add the disturbance-torque columns to every CSV under data/training/<subfolder>."""
+    for name in data_factory.generate_data_list(subfolder, ".csv"):
+        path = data_factory.DataFactory.get_path_to_data_file(name)
+        print(f"[signal_post_processing] torque columns: {os.path.relpath(path)}", flush=True)
+        augment_disturbance_torque_csv(path, drone_params)
 
 # The reused BEMT-fit resolution config lives with the fit code it configures.
 _BEMT_FIT_DIR = os.path.dirname(bemt_fit.__file__)
@@ -103,6 +164,7 @@ class SignalPostProcessor:
         """Compute and append the generated columns to the dataset's CSV file (additive)."""
         cols = self.compute_columns(dataset)
         df = pd.read_csv(dataset.path_to_data_file)
+        cols.update(compute_disturbance_torque_columns(df, self.drone))
         for name, values in cols.items():
             df[name] = values
         df.to_csv(dataset.path_to_data_file, index=False, float_format="%.17f")
@@ -122,6 +184,10 @@ class SignalPostProcessor:
 
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
+    if argv and argv[0] == "--torque-only":
+        for subfolder in argv[1:]:
+            augment_disturbance_torque_folder(subfolder)
+        return
     if not argv:
         argv = ["wind_free_space_training_cfd_our_proposal",
                 "wind_free_space_test_cfd_our_proposal"]

@@ -1,0 +1,41 @@
+# DAIML v1: ONE shared phi net for the disturbance force AND torque (body frame).
+# Same inputs as pure_diaml_net; the label adds the sensed disturbance torque, which
+# learning.signal_post_processing writes as torque_disturb_sensed_raw.
+# Model / trainer configs are shared with pure_diaml_net (same architecture and training).
+input: # list of data feild names in the csv file
+  position:
+    - 0
+    - 1
+    - 2
+  q:
+    - 0
+    - 1
+    - 2
+    - 3
+  v:
+    - 0
+    - 1
+    - 2
+  sensed_omega:
+    - 0
+    - 1
+    - 2
+  f_ctrl_input:  # x y axis is not needed because they are all 0
+    - 2
+  torque_ctrl_input:
+    - 0
+    - 1
+    - 2
+  rotor_0_rotation_spd:
+  rotor_1_rotation_spd:
+  rotor_2_rotation_spd:
+  rotor_3_rotation_spd:
+label:
+  f_disturb_sensed_raw:
+    - 0
+    - 1
+    - 2
+  torque_disturb_sensed_raw:
+    - 0
+    - 1
+    - 2

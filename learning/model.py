@@ -446,6 +446,14 @@ def load_daiml_model(name) -> tuple[PhiNet, HNet, dict]:
         print(key, value)
     return phi, h
 
+def load_daiml_io_fields(name) -> dict:
+    """The input/label schema ({"input": {field: dims}, "label": {field: dims}}) saved with a DAIML
+    model, in the order the phi net consumes its inputs and produces its labels."""
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    file_path = os.path.join(current_dir, "model", name + ".pth")
+    return torch.load(file_path)["phi_net_io_fields"]
+
+
 def save_simple_model(name, simple_net: SimpleNet, model_factory_config: dict, input_label_map: dict) -> None:
         current_dir = os.path.dirname(os.path.abspath(__file__))
         file_path = os.path.join(current_dir, "model", name + ".pth")
