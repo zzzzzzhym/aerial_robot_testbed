@@ -23,6 +23,7 @@
 - rotor_2_velocity
 - rotor_3_velocity
 - f_disturb_sensed_raw
+- torque_disturb_sensed_raw
 - rotor_0_local_wind_velocity
 - rotor_1_local_wind_velocity
 - rotor_2_local_wind_velocity

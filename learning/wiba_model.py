@@ -1,7 +1,7 @@
-"""Deployable BILINEAR-BASIS disturbance handler (STEP 7): isolate the wind MAGNITUDE so it is
-never a deployed-network input, and recover its effect ON-THE-FLY.
+"""WIBA (Wind-magnitude-Invariant Bilinear Adaptation) -- deployable disturbance handler, WIBANet basis.
+Isolates the wind MAGNITUDE so it is never a deployed-network input, and recovers its effect ON-THE-FLY.
 
-    f = [phi(state); 1] @ a
+    d = [phi(state); 1] @ a        (d = force, force+torque, or torque -- see "labels" below)
 
   - phi(state): a flattened-window ResMLP basis, DEPLOYED. Its inputs are ONLY in-domain,
     magnitude-FREE features -- quaternion, ego velocity v, sensed body rate, rotor speeds,
@@ -22,6 +22,11 @@ claude/learning/experiments/step7_train_deploy.py.
 Streaming protocol (causal, no leakage): each tick assemble the magnitude-free feature frame,
 push it on the window buffer, compute phi, PREDICT with the current `a`, then UPDATE `a` (and the
 shared covariance P) from the measured disturbance via RLS with a forgetting factor.
+
+Outputs ("labels" in the checkpoint, body frame): ("force",) -> a in R^{(K+1)x3};
+("force", "torque") -> one shared phi, a in R^{(K+1)x6} (v1); ("torque",) -> a torque-only basis (v2),
+whose frame may append extra per-frame fields ("extra_fields", e.g. omega_dot_body,
+torque_ctrl_input_prev) after the 29 magnitude-free features. Checkpoints without "labels" are force-only.
 """
 import collections
 
@@ -80,6 +85,19 @@ def basis_frame_from_fields(field_values: dict) -> np.ndarray:
     return np.concatenate([q, v, om, spd, vi, direction])
 
 
+def frame_from_fields(field_values: dict, extra_fields=()) -> np.ndarray:
+    """Per-frame feature vector: the 29 magnitude-free basis features, then each extra field
+    (name, dims) in order -- dims None = scalar, else the listed components."""
+    cols = [basis_frame_from_fields(field_values)]
+    for name, dims in extra_fields:
+        val = np.atleast_1d(np.asarray(field_values[name], dtype=float)).reshape(-1)
+        cols.append(val if dims is None else val[list(dims)])
+    return np.concatenate(cols)
+
+
+LABEL_DIMS = {"force": 3, "torque": 3}
+
+
 # ----------------------------------------------------------------------------------------------
 # Deployed basis network (flattened window -> K-dim basis with an appended bias column)
 # ----------------------------------------------------------------------------------------------
@@ -111,7 +129,7 @@ class _ResMLP(nn.Module):
         return self.out(self.out_ln(h))
 
 
-class BilinearBasisNet(nn.Module):
+class WIBANet(nn.Module):
     """Flattened-window ResMLP -> phi(state) in R^K with a bias column appended -> [N, K+1]."""
     def __init__(self, in_dim: int, k: int, width: int = 256, blocks: int = 3):
         super().__init__()
@@ -126,49 +144,55 @@ class BilinearBasisNet(nn.Module):
 # ----------------------------------------------------------------------------------------------
 # Streaming estimator
 # ----------------------------------------------------------------------------------------------
-class BilinearBasisEstimator:
-    """Streaming bilinear-basis + online-RLS disturbance estimator (physical-unit force N).
+class WIBAEstimator:
+    """Streaming WIBA basis + online-RLS disturbance estimator (physical units: force N, torque N m).
 
     lam_ff : RLS forgetting factor in (0,1]; <1 tracks a drifting (OOD) wind, =1 is pure RLS.
     p0     : initial covariance scale (P0 = I*p0). Larger p0 = weaker trust in the prior a0.
+    add_torque_on_basis : for a checkpoint without torque, append 3 torque columns on the same
+                 basis (zero prior, fitted online) so the estimator still reports a torque.
 
-    The RLS here uses a single covariance P shared across the 3 force axes with a per-axis
+    The RLS here uses a single covariance P shared across all output axes with a per-axis
     coefficient column a[:,axis]. Because phi, lam and P0 are identical across axes, this is
-    numerically identical to running three independent per-axis RLS filters (the experiment form).
-
-    Torque reuses the same basis: tau = [phi(state); 1] @ a_torque, a_torque in R^{(K+1)x3} (N m).
-    The basis was trained on force only, so a_torque has no trained prior (starts at zero) and is
-    recovered online by the same RLS. P (and the gain) do not depend on the measurement, so the
-    torque columns share P with the force columns and the force estimate is unchanged.
+    numerically identical to running independent per-axis RLS filters (the experiment form), and
+    adding output columns never changes the existing ones.
     """
     def __init__(self, ckpt_path: str, lam_ff: float = 0.98, p0: float = 10.0,
-                 use_prior: bool = True):
+                 use_prior: bool = True, add_torque_on_basis: bool = False):
         pkg = torch.load(ckpt_path, map_location="cpu")
         self.window = int(pkg["window"]); self.K = int(pkg["K"])
         self.frame_dim = int(pkg["frame_dim"])
+        self.extra_fields = [(name, dims) for name, dims in pkg.get("extra_fields", [])]
+        self.labels = tuple(pkg.get("labels", ("force",)))
         self.in_dim = self.window * self.frame_dim
-        self.net = BilinearBasisNet(self.in_dim, self.K,
+        self.net = WIBANet(self.in_dim, self.K,
                                     width=int(pkg.get("width", 256)),
                                     blocks=int(pkg.get("blocks", 3)))
         self.net.load_state_dict(pkg["net"]); self.net.float(); self.net.eval()
         self.x_mean = np.asarray(pkg["x_mean"], float)     # [window*frame_dim]
         self.x_scale = np.asarray(pkg["x_scale"], float)   # multiplicative (1/std)
-        self.a0 = np.asarray(pkg["a0"], float)             # [K+1, 3] physical-unit prior
+        self.a0 = np.asarray(pkg["a0"], float)             # [K+1, n_outputs] physical-unit prior
+        if add_torque_on_basis and "torque" not in self.labels:
+            self.labels = self.labels + ("torque",)
+            self.a0 = np.hstack([self.a0, np.zeros((self.K + 1, LABEL_DIMS["torque"]))])
+        self.slices, start = {}, 0
+        for name in self.labels:
+            self.slices[name] = slice(start, start + LABEL_DIMS[name]); start += LABEL_DIMS[name]
+        if self.a0.shape[1] != start:
+            raise ValueError(f"a0 has {self.a0.shape[1]} columns, labels {self.labels} need {start}")
         self.lam_ff = float(lam_ff); self.p0 = float(p0)
         self.use_prior = bool(use_prior)
         self.reset()
 
     def reset(self):
         self.a = self.a0.copy() if self.use_prior else np.zeros_like(self.a0)
-        self.a_torque = np.zeros((self.K + 1, 3))      # no trained torque prior
         self.P = np.eye(self.K + 1) * self.p0
         self.buffer = collections.deque(maxlen=self.window)
-        self.pred = np.zeros(3)
-        self.pred_torque = np.zeros(3)
+        self.pred = np.zeros(self.a0.shape[1])
         self._phi_cur = None
 
     def _phi(self, field_values: dict) -> np.ndarray:
-        frame = basis_frame_from_fields(field_values)
+        frame = frame_from_fields(field_values, self.extra_fields)
         if len(self.buffer) == 0:
             for _ in range(self.window):               # left-pad at startup
                 self.buffer.append(frame)
@@ -180,37 +204,37 @@ class BilinearBasisEstimator:
             return self.net(torch.from_numpy(xn).float()).numpy()[0]   # [K+1]
 
     def predict(self, field_values: dict) -> np.ndarray:
-        """Compute phi for this tick and return the physical disturbance-force prediction
-        (the torque prediction is computed alongside, see get_disturbance_torque)."""
+        """Compute phi for this tick and return the physical prediction of all outputs (labels order)."""
         self._phi_cur = self._phi(field_values)
         self.pred = self._phi_cur @ self.a            # a is already in physical units
-        self.pred_torque = self._phi_cur @ self.a_torque
         return self.pred
 
-    def adapt(self, measured_disturbance_force, measured_disturbance_torque=None) -> None:
+    def measurement_for_labels(self, measured_force=None, measured_torque=None) -> np.ndarray:
+        """Stack the measurements in this estimator's labels order."""
+        by_name = {"force": measured_force, "torque": measured_torque}
+        return np.concatenate([np.asarray(by_name[name], float).reshape(-1)[:LABEL_DIMS[name]]
+                               for name in self.labels])
+
+    def adapt(self, measured) -> None:
         """RLS update of a (and shared P) from the measured disturbance for the last tick.
-        If measured_disturbance_torque is given, a_torque is updated with the same gain."""
+        measured: all outputs in labels order (for a force-only model: the 3 force components)."""
         phi = self._phi_cur
-        y = np.asarray(measured_disturbance_force, float).reshape(-1)[:3]
+        y = np.asarray(measured, float).reshape(-1)[:self.a.shape[1]]
         Pphi = self.P @ phi
         g = Pphi / (self.lam_ff + phi @ Pphi)
-        err = y - phi @ self.a                         # [3]
+        err = y - phi @ self.a
         self.a = self.a + np.outer(g, err)
-        if measured_disturbance_torque is not None:
-            y_torque = np.asarray(measured_disturbance_torque, float).reshape(-1)[:3]
-            self.a_torque = self.a_torque + np.outer(g, y_torque - phi @ self.a_torque)
         self.P = (self.P - np.outer(g, Pphi)) / self.lam_ff
 
-    def step(self, field_values: dict, measured_disturbance_force=None,
-             measured_disturbance_torque=None) -> np.ndarray:
+    def step(self, field_values: dict, measured=None) -> np.ndarray:
         """Causal step: predict with current a, then (if a measurement is given) adapt."""
         self.predict(field_values)
-        if measured_disturbance_force is not None:
-            self.adapt(measured_disturbance_force, measured_disturbance_torque)
+        if measured is not None:
+            self.adapt(measured)
         return self.pred
 
     def get_disturbance_force(self) -> np.ndarray:
-        return self.pred
+        return self.pred[self.slices["force"]] if "force" in self.slices else np.zeros(3)
 
     def get_disturbance_torque(self) -> np.ndarray:
-        return self.pred_torque
+        return self.pred[self.slices["torque"]] if "torque" in self.slices else np.zeros(3)

@@ -133,28 +133,29 @@ class Evaluator:
         ax.set_xlabel('epoch')
 
     def plot_prediction_error(self, error, groundtruth, prediction, title):
-        """assumes the output is 3d (fx,fy,fz)"""
+        """one row per output dimension: 3 (fx,fy,fz) or 6 (fx,fy,fz,tqx,tqy,tqz)"""
         # check dimensions
         dim = groundtruth.shape[-1]
 
-        fig, axs = plt.subplots(3, 2, figsize=(10, 6), sharex=True)
+        fig, axs = plt.subplots(max(dim, 3), 2, figsize=(10, 2*max(dim, 3)), sharex=True)
 
         fig.suptitle(f"{title}", fontsize=12)
 
         # Plot ground truth vs prediction and errors using a loop
         labels = ['x', 'y', 'z']
+        names = [f'f_disturb_{label}' for label in labels] + [f'torque_disturb_{label}' for label in labels]
 
         for i in range(dim):
             # Ground truth vs prediction
             axs[i, 0].plot(groundtruth[:, i])
             axs[i, 0].plot(prediction[:, i])
             axs[i, 0].legend(["groundtruth", "prediction"])
-            axs[i, 0].set_ylabel(f'f_disturb_{labels[i]}')
+            axs[i, 0].set_ylabel(names[i])
 
             # Error
             axs[i, 1].plot(error[:, i])
             axs[i, 1].legend(["error"])
-            axs[i, 1].set_ylabel(f'error_{labels[i]}')
+            axs[i, 1].set_ylabel(f'error_{names[i]}')
 
         plt.tight_layout(rect=[0, 0, 1, 0.95])  # Leave space for suptitle      
 

@@ -596,6 +596,23 @@ class DaimlDataFactory(TrainingDataFactory):
         return phi_set, a_set
 
 
+class DaimlForceTorqueDataFactory(DaimlDataFactory):
+    """DAIML v1: one shared phi net, labels = disturbance force + torque (config pure_diaml_net_force_torque)."""
+    @staticmethod
+    def get_default_config_path():
+        return common_utils.file_manager.find_path_to_folder(
+            ["learning", "config", "pure_diaml_net_force_torque", "data_factory_config.yaml"])
+
+
+class DaimlTorqueDataFactory(DaimlDataFactory):
+    """DAIML v2: separate torque phi net, label = disturbance torque, inputs add omega_dot_body
+    (config pure_diaml_net_torque)."""
+    @staticmethod
+    def get_default_config_path():
+        return common_utils.file_manager.find_path_to_folder(
+            ["learning", "config", "pure_diaml_net_torque", "data_factory_config.yaml"])
+
+
 class SimpleDataFactory(TrainingDataFactory):
     def __init__(self) -> None:
         super().__init__()
@@ -715,6 +732,14 @@ class SequenceDataFactory(TrainingDataFactory):
         datasets = self.prepare_datasets(data_menu, can_inspect_data)
         train_loader = self.prepare_train_loader(datasets)
         return train_loader, datasets
+
+
+class SequenceForceTorqueDataFactory(SequenceDataFactory):
+    """Sequence model with force + torque labels (config sequence_net_force_torque)."""
+    @staticmethod
+    def get_default_config_path():
+        return common_utils.file_manager.find_path_to_folder(
+            ["learning", "config", "sequence_net_force_torque", "data_factory_config.yaml"])
 
 
 class RotorNetDataFactory(TrainingDataFactory):

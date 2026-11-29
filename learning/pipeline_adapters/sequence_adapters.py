@@ -8,9 +8,14 @@ import validator
 
 
 class SequenceDataFactoryAdapter(Adapter):
+    def __init__(self, factory_class=data_factory.SequenceDataFactory) -> None:
+        """factory_class selects the schema: SequenceDataFactory (force) or SequenceForceTorqueDataFactory."""
+        super().__init__()
+        self.factory_class = factory_class
+
     def set_up(self, sample_data_menu: list, regenerate: bool = False) -> None:
         print("Setting up sequence data factory...")
-        self.implementation = data_factory.SequenceDataFactory()
+        self.implementation = self.factory_class()
         self.implementation.make_normalization_params(sample_data_menu, regenerate=regenerate)
 
     def generate_artifacts(self, data_menu: list, can_inspect_data: bool = False) -> DataFactoryArtifacts:

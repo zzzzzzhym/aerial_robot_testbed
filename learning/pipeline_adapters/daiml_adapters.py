@@ -7,10 +7,16 @@ import trainer
 import validator
 
 class DaimlDataFactoryAdapter(Adapter):
+    def __init__(self, factory_class=data_factory.DaimlDataFactory) -> None:
+        """factory_class selects the schema (config folder): DaimlDataFactory (force),
+        DaimlForceTorqueDataFactory (force + torque, shared phi) or DaimlTorqueDataFactory (torque)."""
+        super().__init__()
+        self.factory_class = factory_class
+
     def set_up(self, sample_data_menu: list, regenerate: bool = False) -> None:
         """The sample data menu is a subset of training data to inspect number of conditions and do normalization"""
         print("Setting up data factory...")
-        self.implementation = data_factory.DaimlDataFactory()
+        self.implementation = self.factory_class()
         self.implementation.set_num_of_conditions(sample_data_menu)
         self.implementation.make_normalization_params(sample_data_menu, regenerate=regenerate)
 

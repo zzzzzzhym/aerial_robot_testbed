@@ -1,4 +1,5 @@
 from enum import Enum
+import data_factory
 import pipeline_adapters
 
 class ModelArchitecture(Enum):
@@ -6,6 +7,9 @@ class ModelArchitecture(Enum):
     SIMPLE_NET = 1
     ROTOR_NET = 2
     SEQUENCE_NET = 3   # resmlp / gru / res_gru / tcn, selectable via config model_type
+    DAIML_FORCE_TORQUE = 4   # DAIML v1: one shared phi for disturbance force + torque
+    DAIML_TORQUE = 5         # DAIML v2: separate torque phi (pairs with a force-only DAIML model)
+    SEQUENCE_NET_FORCE_TORQUE = 6   # sequence net with disturbance force + torque labels
 
 class TrainingPipeline:
     def __init__(
@@ -84,6 +88,36 @@ class PipelineFactory:
             ),
         },
 
+        ModelArchitecture.DAIML_FORCE_TORQUE: {
+            "train": lambda: TrainingPipeline(
+                pipeline_adapters.DaimlDataFactoryAdapter(data_factory.DaimlForceTorqueDataFactory),
+                pipeline_adapters.DaimlModelFactoryAdapter(),
+                pipeline_adapters.DaimlTrainerAdapter(),
+                pipeline_adapters.DaimlValidatorAdapter(),
+                pipeline_adapters.DaimlModelSaver(),
+            ),
+            "test": lambda: TestPipeline(
+                pipeline_adapters.DaimlDataFactoryAdapter(data_factory.DaimlForceTorqueDataFactory),
+                pipeline_adapters.DaimlValidatorAdapter(),
+                pipeline_adapters.DaimlModelLoader(),
+            ),
+        },
+
+        ModelArchitecture.DAIML_TORQUE: {
+            "train": lambda: TrainingPipeline(
+                pipeline_adapters.DaimlDataFactoryAdapter(data_factory.DaimlTorqueDataFactory),
+                pipeline_adapters.DaimlModelFactoryAdapter(),
+                pipeline_adapters.DaimlTrainerAdapter(),
+                pipeline_adapters.DaimlValidatorAdapter(),
+                pipeline_adapters.DaimlModelSaver(),
+            ),
+            "test": lambda: TestPipeline(
+                pipeline_adapters.DaimlDataFactoryAdapter(data_factory.DaimlTorqueDataFactory),
+                pipeline_adapters.DaimlValidatorAdapter(),
+                pipeline_adapters.DaimlModelLoader(),
+            ),
+        },
+
         ModelArchitecture.SIMPLE_NET: {
             "train": lambda: TrainingPipeline(
                 pipeline_adapters.SimpleDataFactoryAdapter(),
@@ -124,6 +158,21 @@ class PipelineFactory:
             ),
             "test": lambda: TestPipeline(
                 pipeline_adapters.SequenceDataFactoryAdapter(),
+                pipeline_adapters.SequenceValidatorAdapter(),
+                pipeline_adapters.SequenceModelLoader(),
+            ),
+        },
+
+        ModelArchitecture.SEQUENCE_NET_FORCE_TORQUE: {
+            "train": lambda: TrainingPipeline(
+                pipeline_adapters.SequenceDataFactoryAdapter(data_factory.SequenceForceTorqueDataFactory),
+                pipeline_adapters.SequenceModelFactoryAdapter(),
+                pipeline_adapters.SequenceTrainerAdapter(),
+                pipeline_adapters.SequenceValidatorAdapter(),
+                pipeline_adapters.SequenceModelSaver(),
+            ),
+            "test": lambda: TestPipeline(
+                pipeline_adapters.SequenceDataFactoryAdapter(data_factory.SequenceForceTorqueDataFactory),
                 pipeline_adapters.SequenceValidatorAdapter(),
                 pipeline_adapters.SequenceModelLoader(),
             ),
