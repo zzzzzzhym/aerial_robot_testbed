@@ -8,4 +8,7 @@
 # if subpackage_path not in sys.path:
 #     sys.path.insert(0, subpackage_path)
 
+# drone and simulation import each other at package init; loading drone first resolves the cycle
+# (otherwise `import simulation` alone fails with a partially-initialized simulation.interface)
+import drone  # noqa: F401
 from . import interface, scenario

@@ -1018,6 +1018,34 @@ class Plotter:
         ani = FuncAnimation(fig, lambda n: update_frame(ax, text, pos[n, :], pose_desire[n, :, :], pose[n, :, :], t[n]), frames=int(len(logger["pose_desired"])/delta_frame), interval=50, blit=True, repeat=False) 
         return ani
 
+def position_rmse(logger: dict, start_fraction: float = 0.0) -> float:
+    """RMS of the position-error norm |e_x| from start_fraction of the log to its end
+    (e.g. 0.5 = second half, after the start-up transient)."""
+    e_norm = np.linalg.norm(logger["e_x"], axis=1)
+    return float(np.sqrt(np.mean(e_norm[int(len(e_norm)*start_fraction):]**2)))
+
+
+def plot_tracking_comparison(loggers: dict, title: str = None):
+    """Logged flights of the same reference side by side: one x-z panel per run (inertial frame, z up),
+    reference vs actual trace. loggers = {label: output dict}, e.g. from
+    sim_logger.Logger.load_full_log(path). Report the errors with position_rmse."""
+    n = len(loggers)
+    fig, axs = plt.subplots(1, n, figsize=(4.6*n, 3.6), sharex=True, sharey=True, squeeze=False)
+    for ax, (label, logger) in zip(axs[0], loggers.items()):
+        ax.plot(logger["x_d"][:, 0], logger["x_d"][:, 2], "k--", linewidth=2.0, label="reference")
+        ax.plot(logger["position"][:, 0], logger["position"][:, 2], color="tab:red", linewidth=1.4, label="actual")
+        ax.set_title(label, fontsize=11)
+        ax.set_xlabel(r"$x$ [m]")
+        ax.set_aspect("equal", adjustable="box")
+        ax.grid(True, alpha=0.4)
+    axs[0, 0].set_ylabel(r"$z$ [m]")
+    axs[0, 0].legend(fontsize=9, loc="upper right")
+    if title:
+        fig.suptitle(title)
+    fig.tight_layout()
+    return fig
+
+
 def update_frame(ax: plt.Axes, text, pos: np.ndarray, pose_ref: np.ndarray, pose_meas: np.ndarray, t: float):
     b1b2, b3 = plot_utils.generate_drone_profile(pos, pose_ref)
     ax.plot(b1b2[:, 0],
