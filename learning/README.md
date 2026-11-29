@@ -30,7 +30,7 @@ DAIML (Domain Adversarially Invariant Meta-Learning) is Neural-Fly's method [1].
 
 ### Windowed GRU predictor + adaptive residual (`sequence_model.py`, `config/sequence_net*`)
 
-This model has no learned basis: the GRU predicts the disturbance directly, and the online part uses a constant basis ($\phi = 1$). It was our first proposal; it fits in-domain data best but does not generalize to out-of-domain wind, which led to WIBA (see [lessons learned](lessons_learned.md)).
+This model has no learned basis: the GRU predicts the disturbance directly, and the online part uses a constant basis ($\phi = 1$). It was our first proposal; it fits in-domain data best but does not generalize to out-of-domain wind, which led to WIBA, Wind-magnitude-Invariant Bilinear Adaptation (see [lessons learned](lessons_learned.md)).
 
 The disturbance at time $k$ depends on the recent history of the flow around the rotors, not just the current state. A GRU (2 layers, 128 hidden units) reads a window of the last 10 frames (0.1 s). Each frame holds the attitude, the velocity, the body rate, the four rotor speeds and the local wind at each rotor. From this the GRU predicts the disturbance, $\hat d_{net} = g_\theta(x_{k-9:k})$.
 
