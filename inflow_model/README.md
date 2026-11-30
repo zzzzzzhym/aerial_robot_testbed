@@ -37,7 +37,7 @@ Solving BEMT online is too slow for the control loop, so `PropellerLookupTable.M
 | `get_rotation_speed` | inverse query: the rotor speed for a desired thrust in a given wind |
 | `*_sensed_wind` variants | the same queries driven by the wind a sensor on the rotor would see |
 
-The default P600 table is `p600_single_rotor_after_bemt_fit`. `p600_single_rotor_after_bemt_fit_extended` covers wind up to 15 m/s. Both were built with the earlier least-squares inflow solve, which failed to converge in some cells; the `_v2` tables (`p600_single_rotor_after_bemt_fit_v2`, `..._extended_v2`) are rebuilt with the bracketed solve on the same grid and parameters. The controller and simulators still use the original table.
+The P600 table is `p600_single_rotor_after_bemt_fit`. It covers wind from 0 to 15 m/s and is built with the bracketed inflow solve. The controller, the in-house simulator and the label post-processing all read it.
 
 ![P600 rotor force vs wind](readme_assets/images/p600_rotor_force_vs_wind.png)
 
@@ -47,7 +47,7 @@ The figure shows one P600 rotor at its hover speed for the 4.85 kg Neural-Fly mo
 - **Wind from below** raises the thrust.
 
 > **Limitations.**
-> - **Old tables:** the original tables used a least-squares inflow solve with a wind-independent initial guess. Once the axial wind from below exceeded that guess, it stalled at a non-root while reporting success, which produced thrust drops and negative in-plane drag (e.g. 10.5 N instead of 13.0 N at β = 60°, 9 m/s). The bracketed solve fixes this; the figure uses `_extended_v2`.
+> - **Earlier table (before 2026-11-29):** it was built with a least-squares inflow solve from a wind-independent initial guess. Once the axial wind from below exceeded that guess, the solve stalled at a non-root while reporting success, which produced thrust drops and negative in-plane drag (e.g. 10.5 N instead of 13.0 N at β = 60°, 9 m/s). It also stopped at 7 m/s. Results flown or trained before that date used it.
 > - **Vortex-ring band:** the β > 0 points lie in the vortex-ring band (0 < V_ax/v_h < 2), where momentum theory is invalid and likely overpredicts thrust by a few percent.
 > - **Windmill-brake states:** the solve always takes the down-flow branch, so in strong updrafts (V_ax/v_h > 2) it does not model the windmill-brake state.
 

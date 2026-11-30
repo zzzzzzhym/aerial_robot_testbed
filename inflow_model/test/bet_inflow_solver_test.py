@@ -12,7 +12,7 @@ import inflow_model.bet as bet
 from inflow_model.blade_params import P600_Blade
 from learning.bemt_traditional_fit.post_processing import _apply_fitted_params_to_blade
 
-# fitted params used for p600_single_rotor_after_bemt_fit(_extended).yaml
+# fitted params used for p600_single_rotor_after_bemt_fit.yaml
 # (learning/bemt_traditional_fit/single_propeller_param_fitter_users_guide.ipynb cell 8)
 FITTED_PARAMS = [
     4.562, 1.855, 2.470, np.radians(11.507), np.radians(-7.920), np.radians(8.063),
@@ -71,7 +71,7 @@ class TestInflowSolver(unittest.TestCase):
         self.assertGreater(f_x, 0.0)   # old: -0.039 N (spurious negative in-plane drag)
 
     def test_regression_converged_cells(self):
-        # cells where the old solver converged: forces from p600_single_rotor_after_bemt_fit.yaml.
+        # cells where the old solver converged: forces from the original (least_squares-built) p600_single_rotor_after_bemt_fit.yaml.
         # The old least_squares stopped at xtol = ftol = 1e-6, so agreement is to ~1e-4 N, not to machine precision.
         reference = {  # (u, pitch_deg, omega): (f_x, f_z, v_i)
             (5.0, -60.0, 400.0): (7.13632953e-02, 1.02634771e+01, 4.01805381e+00),
