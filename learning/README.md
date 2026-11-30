@@ -46,17 +46,34 @@ $$
 
 **WIBA uses a pure MLP basis network: no GRU, TCN or other recurrent/convolutional layer.** The time history enters only as a flattened window of input frames. (The windowed GRU above is a separate, earlier model.) See [lessons_learned.md](lessons_learned.md) for why we moved from the GRU to this design.
 
-A feed-forward network that sees the wind speed must extrapolate when it meets a wind stronger than any in training. WIBA keeps the wind magnitude out of the deployed network entirely:
+#### Why WIBA: leave only the wind magnitude to online estimation
+
+A network that sees the wind speed must extrapolate when it meets a wind stronger than any in training, and the wind magnitude is exactly the quantity most likely to be out of domain in flight. WIBA therefore keeps the wind magnitude, and only the magnitude, out of the deployed network:
+
+- **Not the whole wind.** The wind *direction*, the vehicle state and the rotor flow stay inside the learned basis $\phi$ (as magnitude-free features). Only the magnitude-dependent part is left to the online coefficients.
+- **Why only the magnitude:** every quantity estimated online adds uncertainty. It needs excitation to converge, it lags during transients, and it can drift. Leaving the whole wind to online estimation would push all of that risk onto the adaptive part. Leaving only the one degree of freedom that is likely to be out of domain keeps the online load as small as possible, while the rest is learned offline where data is plentiful.
+
+The model is bilinear in the basis and the coefficients:
 
 $$
-d = [\,\phi(x_{k-9:k});\ 1\,]^\top a, \qquad a \in \mathbb{R}^{(K+1)\times n_{out}} .
+d = [\phi(x_{k-9:k}); 1]^\top a, \qquad a \in \mathbb{R}^{(K+1)\times n_{out}}
 $$
+
+#### Training: a throw-away wind network instead of condition classification
+
+- **WIBA:** a hypernetwork (`CoefficientNet`) maps the wind magnitude of *each sample* to the coefficients $a$, and is trained jointly with $\phi$. Because $a$ can depend on nothing but the magnitude, $\phi$ is forced to explain everything else and becomes a wind-invariant basis. After training, the wind network is **thrown away**: only $\phi$ (plus a prior $a_0$) is deployed.
+- **DAIML (for contrast):** each training dataset is one discrete wind condition with its own least-squares $a$. A discriminator $h$ is trained with a cross-entropy loss to classify the condition ID from $\phi$, and $\phi$ is trained adversarially against it. Wind enters training only as a discrete class label.
+- **What this buys:**
+  - WIBA treats wind as a continuous variable. The magnitude is read per sample, so it may vary within a single dataset (gusts, wall effects), and nothing needs to be binned or labelled as a condition.
+  - Datasets with different or time-varying winds can be mixed freely.
+  - The coefficients are a smooth function of the magnitude, rather than one independent fit per condition.
+- **Caveat:** online, the RLS fits the full coefficient matrix $a$ and does not restrict it to the one-parameter family the hypernetwork produced in training. The "magnitude only" structure is learned into $\phi$, not enforced in flight.
 
 - **$\phi$ (WIBANet, deployed):** a pure MLP with residual feed-forward blocks (not a GRU) over the flattened 10-frame window. Each frame holds 29 magnitude-free features:
   - attitude quaternion (4), velocity (3), body rate (3) and the four rotor speeds (4);
   - each rotor's induced velocity (4 × 3);
   - the body-frame *direction* of the relative airspeed (3), without its magnitude.
-- **$a$ (bilinear coefficients):** during training a hypernetwork (`CoefficientNet`) maps the wind magnitude to $a$. This forces $\phi$ to become a wind-invariant basis. The hypernetwork is then discarded.
+- **$a$ (bilinear coefficients):** produced by the throw-away hypernetwork in training (see above).
 - **Online:** $a$ is recovered by recursive least squares with a forgetting factor (0.98) on the measured disturbance. Each tick the estimator *predicts* with the current $a$, then adapts on the measurement.
 
 Torque variants:

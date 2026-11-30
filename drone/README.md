@@ -8,35 +8,32 @@ This module holds the flight controller, the disturbance estimators that feed it
 
 The position loop computes a desired force in the inertial frame (z up). It compensates gravity, the reference acceleration and the estimated disturbance force $\hat d_f$, which is estimated in the body frame. The desired attitude takes its thrust axis from $f_d$ and its heading from the reference $b_{1d}$. The attitude loop works on SO(3).
 
-**Continuous-time control law:**
+**Definitions:**
 
 $$
 \begin{aligned}
 e_x &= x - x_d \\
 e_v &= v - v_d \\
-f_d &= -k_x e_x - k_v e_v + m g\, e_3 + m \ddot x_d - R\, \hat d_f \\
-f &= f_d \cdot R e_3 \\
 b_{3d} &= f_d / \lVert f_d \rVert \\
-R_d &= [\, b_{2d}\times b_{3d},\ b_{2d},\ b_{3d} \,] \\
+R_d &= [ b_{2d}\times b_{3d}, b_{2d}, b_{3d} ] \\
 e_R &= \tfrac12 \left(R_d^\top R - R^\top R_d\right)^\vee \\
 e_\Omega &= \Omega - R^\top \omega_d \\
-\tau &= W(-k_R e_R - k_\Omega e_\Omega) + \Omega \times J\Omega - J\left(\hat\Omega R^\top \omega_d - R^\top \dot\omega_d\right) + \tau_{comp} \\
-W &= \mathrm{diag}(1, 1, 0.2) \\
-T_c\, \dot\tau_{comp} &= -\tau_{comp} + \mathrm{sat}_{3\,\mathrm{N\,m}}\!\left(-\hat d_\tau\right)
+W &= \mathrm{diag}(1, 1, 0.2)
 \end{aligned}
 $$
 
-**Discretized (one controller tick $k$, step $\Delta t$):** the static laws above are evaluated on the tick-$k$ measurements and estimates, giving $f_k$ and $\tau_k$. The compensation filter becomes
+**Control law:**
 
 $$
 \begin{aligned}
-\alpha &= \Delta t / (T_c + \Delta t) \\
-\tau_{comp,k} &= \tau_{comp,k-1} + \alpha \left( \mathrm{sat}_{3\,\mathrm{N\,m}}(-\hat d_{\tau,k}) - \tau_{comp,k-1} \right)
+f_d &= -k_x e_x - k_v e_v + m g e_3 + m \ddot x_d - R \hat d_f \\
+f &= f_d \cdot R e_3 \\
+\tau &= W(-k_R e_R - k_\Omega e_\Omega) + \Omega \times J\Omega - J\left(\hat\Omega R^\top \omega_d - R^\top \dot\omega_d\right) + \tau_{comp}
 \end{aligned}
 $$
 
-- **Torque compensation:** $\tau_{comp}$ is the negated estimate $-\hat d_\tau$, saturated at 3 N m and passed through a first-order low-pass with time constant $T_c$ = 0.3 s. The measured torque uses the *commanded* torque, so the estimate also absorbs motor lag. Feeding it back unfiltered would create positive feedback, and wind moments are slow anyway.
-- **Disabling it:** `is_compensating_torque_disturbance = False` zeroes $\tau_{comp}$. Every estimator still runs and logs its torque estimate.
+The law is static, so its discretized form is the same law evaluated on the tick-$k$ measurements and estimates, giving $f_k$ and $\tau_k$. The torque compensation $\tau_{comp}$ is a filtered disturbance-torque estimate; see [Torque compensation](#torque-compensation).
+
 - **Saturation:** the feedback force and the disturbance-force compensation are each norm-saturated at 30 N.
 - **Gains:** $k_x, k_v, k_R, k_\Omega$ live in `parameters.Control`.
 - **Motor allocation:** the wrench $[f, \tau]$ is mapped to per-rotor thrust by the mixing matrix. Each rotor speed is then found by inverting the BEMT lookup table (see [inflow_model](../inflow_model/README.md)) at that rotor's local wind, so the commanded speed already accounts for the thrust change caused by wind.
@@ -50,7 +47,7 @@ The controller measures the disturbance in the body frame from the rigid-body eq
 
 $$
 \begin{aligned}
-y_f &= R^\top m\,(\dot v + g e_3) - f \\
+y_f &= R^\top m (\dot v + g e_3) - f \\
 y_\tau &= J\dot\Omega + \Omega \times J\Omega - \tau
 \end{aligned}
 $$
@@ -59,7 +56,7 @@ $$
 
 $$
 \begin{aligned}
-y_{f,k} &= R_k^\top m\,(\dot v_k + g e_3) - f_{k-1} \\
+y_{f,k} &= R_k^\top m (\dot v_k + g e_3) - f_{k-1} \\
 y_{\tau,k} &= J\dot\Omega_k + \Omega_k \times J\Omega_k - \tau_{k-1}
 \end{aligned}
 $$
@@ -74,7 +71,7 @@ All estimators share one adaptive core, `UnitDisturbance`. Each force or torque 
 
 $$
 \begin{aligned}
-\dot{\hat a} &= -\Lambda \hat a - P\phi R^{-1}(\phi^\top \hat a - y_i) + P\phi\, s_i \\
+\dot{\hat a} &= -\Lambda \hat a - P\phi R^{-1}(\phi^\top \hat a - y_i) + P\phi s_i \\
 \dot P &= -2\Lambda P + Q - P\phi R^{-1}\phi^\top P
 \end{aligned}
 $$
@@ -83,9 +80,9 @@ $$
 
 $$
 \begin{aligned}
-K_k &= P_k\phi_k\,(\phi_k^\top P_k \phi_k + R)^{-1} \\
-\hat a_{k+1} &= \hat a_k - \Lambda \hat a_k\, \Delta t + K_k\,(y_{i,k} - \phi_k^\top \hat a_k) + P_k\phi_k\, s_{i,k}\, \Delta t \\
-P_{k+1} &= (I - K_k\phi_k^\top) P_k (I - K_k\phi_k^\top)^\top + K_k R K_k^\top + Q\,\Delta t
+K_k &= P_k\phi_k (\phi_k^\top P_k \phi_k + R)^{-1} \\
+\hat a_{k+1} &= \hat a_k - \Lambda \hat a_k \Delta t + K_k (y_{i,k} - \phi_k^\top \hat a_k) + P_k\phi_k s_{i,k} \Delta t \\
+P_{k+1} &= (I - K_k\phi_k^\top) P_k (I - K_k\phi_k^\top)^\top + K_k R K_k^\top + Q \Delta t
 \end{aligned}
 $$
 
@@ -101,6 +98,29 @@ $$
 | `BEMT` (`BemtFittedDisturbanceEstimatorV1`) | BEMT prediction plus a network residual, plus an adaptive residual with $\phi = 1$ | BEMT plus adaptive |
 
 The v2 torque models take $\dot\Omega$ and the previous torque as inputs. Those are exactly the terms of $y_\tau$, so the models learn to reconstruct the current measurement rather than predict it. v1 is the default (see `claude/neural_fly/WORKLOG.md` for the study).
+
+### Torque compensation
+
+The selected estimator's torque estimate reaches the attitude loop as $\tau_{comp}$: the negated estimate $-\hat d_\tau$ through a first-order low-pass with time constant $T_c$ = 0.3 s.
+
+**Continuous time:**
+
+$$
+T_c \dot\tau_{comp} = -\tau_{comp} - \hat d_\tau
+$$
+
+**Discretized (tick $k$):**
+
+$$
+\begin{aligned}
+\alpha &= \Delta t / (T_c + \Delta t) \\
+\tau_{comp,k} &= \tau_{comp,k-1} + \alpha \left( -\hat d_{\tau,k} - \tau_{comp,k-1} \right)
+\end{aligned}
+$$
+
+- **Saturation:** before filtering, $-\hat d_\tau$ is norm-saturated at 3 N m.
+- **Why filtered:** the measured torque uses the *commanded* torque, so the estimate also absorbs motor lag. Feeding it back unfiltered would create positive feedback, and wind moments are slow anyway.
+- **Disabling it:** `is_compensating_torque_disturbance = False` zeroes $\tau_{comp}$. Every estimator still runs and logs its torque estimate.
 
 ## Offline estimator comparison (`estimator_replay.py`)
 
