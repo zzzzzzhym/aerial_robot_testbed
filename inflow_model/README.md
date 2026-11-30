@@ -13,7 +13,7 @@ $$
 dT_{BET}(v_i) = dT_{MT}(v_i) = 2\, v_i\, \rho\, 2\pi y\, dy\, \lvert u_{\perp}\rvert ,
 $$
 
-   where $u_\perp$ is the flow through the disk including $v_i$. `solve_v_i` finds $v_i$ per element with a least-squares root search, seeded from the static-thrust momentum estimate.
+   where $u_\perp$ is the flow through the disk including $v_i$. `solve_v_i` finds $v_i$ per element with a bracketed root search (`brentq`) on the down-flow branch, $v_i \in [\max(V_{ax}, 0), v_{max}]$, where the residual changes sign. It warns if the thrust residual left is above 1e-3.
 3. **Rotor force.** Summing the elements gives the full force on the disk: thrust plus the in-plane H-force (drag). It also gives the disk-averaged inflow $v_i$, which the simulator uses as the rotor's downwash.
 
 The airfoil profile is the classical closed form used in [1]. Lift blends between the attached-flow model and the stalled model with a sigmoid $\sigma(\alpha)$ around the stall angle $\alpha_0$:
@@ -37,7 +37,7 @@ Solving BEMT online is too slow for the control loop, so `PropellerLookupTable.M
 | `get_rotation_speed` | inverse query: the rotor speed for a desired thrust in a given wind |
 | `*_sensed_wind` variants | the same queries driven by the wind a sensor on the rotor would see |
 
-The default P600 table is `p600_single_rotor_after_bemt_fit`. `p600_single_rotor_after_bemt_fit_extended` covers wind up to 15 m/s.
+The default P600 table is `p600_single_rotor_after_bemt_fit`. `p600_single_rotor_after_bemt_fit_extended` covers wind up to 15 m/s. Both were built with the earlier least-squares inflow solve, which failed to converge in some cells; the `_v2` tables (`p600_single_rotor_after_bemt_fit_v2`, `..._extended_v2`) are rebuilt with the bracketed solve on the same grid and parameters. The controller and simulators still use the original table.
 
 ![P600 rotor force vs wind](readme_assets/images/p600_rotor_force_vs_wind.png)
 
@@ -46,7 +46,10 @@ The figure shows one P600 rotor at its hover speed for the 4.85 kg Neural-Fly mo
 - **Wind blowing down through the disk** ($\beta < 0$) costs up to half the thrust at 15 m/s.
 - **Wind from below** raises the thrust.
 
-> **Known issue:** the thrust drops and negative in-plane drag on the β = 30° and 60° curves are not physical. They come from the induced-velocity solve in `bet.py` failing to converge. Its initial guess ignores the wind, so once the axial wind from below exceeds that guess (≈ 6.4 m/s at this rotor speed), `least_squares` stalls at a non-root while still reporting success. With a converged solve these curves stay smooth: at β = 60°, thrust goes 12.8 → 13.2 N from 7 to 15 m/s. The same bug affects some cells of the default table, including high-rpm hover. These points also lie in the vortex-ring band (0 < V_ax/v_h < 2), where momentum theory is known to overpredict thrust by a few percent. A fix (bracketed root solve with a residual check, then rebuilding both tables) is pending.
+> **Limitations.**
+> - **Old tables:** the original tables used a least-squares inflow solve with a wind-independent initial guess. Once the axial wind from below exceeded that guess, it stalled at a non-root while reporting success, which produced thrust drops and negative in-plane drag (e.g. 10.5 N instead of 13.0 N at β = 60°, 9 m/s). The bracketed solve fixes this; the figure uses `_extended_v2`.
+> - **Vortex-ring band:** the β > 0 points lie in the vortex-ring band (0 < V_ax/v_h < 2), where momentum theory is invalid and likely overpredicts thrust by a few percent.
+> - **Windmill-brake states:** the solve always takes the down-flow branch, so in strong updrafts (V_ax/v_h > 2) it does not model the windmill-brake state.
 
 These thrust changes are the disturbance the controller's inflow-aware rotor-speed inversion and the estimators have to handle.
 
