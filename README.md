@@ -19,7 +19,7 @@ This repository is the original development testbed for [5]. It flies multirotor
 | DAIML, force + torque | 0.28 | 0.15 |
 | WIBA, force + torque | 0.34 | 0.15 |
 
-The WIBA flight used the force-trained basis with its torque coefficients fitted online on the same basis; the WIBA model trained on force and torque together has not been flown yet.
+The WIBA flight used the force-trained basis with its torque coefficients fitted online on the same basis; the WIBA model trained on force and torque together has not been flown yet. These flights used an extra 0.3 s low-pass on the torque compensation, which has since been removed (see [drone/lessons_learned.md](drone/lessons_learned.md)); they are to be re-flown without it.
 
 - **Force and torque from one learned basis.** Every estimator estimates the 6-D disturbance: the adaptive baseline, DAIML [4], our windowed GRU, and our WIBA. The learned ones can be trained on force and torque labels together.
 - **WIBA**, our basis-function model built on a pure MLP (no GRU): the deployed network never sees the wind speed, and a bilinear coefficient fitted online carries the whole wind dependence. It therefore does not need to extrapolate to winds stronger than its training data.
@@ -31,7 +31,7 @@ Each module has its own README with the full formulation. The sections below sum
 
 ### 1) Controller and disturbance estimators: [drone](drone/README.md)
 
-The controller is the geometric tracking controller on SE(3) [2], implemented following [5]. The position loop is a PD on position and velocity error with gravity and acceleration feed-forward, and it subtracts the estimated disturbance force. The attitude loop subtracts the estimated disturbance torque, saturated and low-passed. Rotor speeds are found by inverting the BEMT lookup table at each rotor's local wind. Why the torque compensation is necessary is shown in [drone/lessons_learned.md](drone/lessons_learned.md).
+The controller is the geometric tracking controller on SE(3) [2], implemented following [5]. The position loop is a PD on position and velocity error with gravity and acceleration feed-forward, and it subtracts the estimated disturbance force. The attitude loop subtracts the estimated disturbance torque, saturated. Rotor speeds are found by inverting the BEMT lookup table at each rotor's local wind. Why the torque compensation is necessary is shown in [drone/lessons_learned.md](drone/lessons_learned.md).
 
 Each estimator models the disturbance as a set of basis functions times coefficients. The coefficients are adapted online by the composite adaptation law of Neural-Fly [4], run as a Kalman filter. They are driven by the tracking error and by the measured disturbance: the force and torque that the rigid-body equations need, minus the thrust and torque commanded in the last control step. The formulation is in the [drone README](drone/README.md).
 
