@@ -8,8 +8,9 @@ signals, and its force/torque estimate is compared with the measured (sensed) di
 The composite tracking error is set to 0 (it cannot be reproduced offline), so the replay measures the
 estimators' prediction quality, not the closed loop.
 
-Accuracy is reported in the band the controller uses: both estimate and measurement are passed through
-the torque-compensation low-pass (first order, 0.3 s) before the RMSE.
+Accuracy is reported in a slow evaluation band: both estimate and measurement are passed through a
+first-order 0.3 s low-pass before the RMSE (it matches the controller's former torque-compensation filter,
+which has been removed; the controller now applies the raw estimate).
 
     log = estimator_replay.load_log("data/runs/20261122_174928.csv")
     results = estimator_replay.replay_all(log)
@@ -24,7 +25,7 @@ from learning import signal_post_processing as spp
 
 DT = 0.01
 SKIP_S = 2.0    # start-up transient excluded from the RMSE [s]
-LOW_PASS_TIME_CONSTANT = 0.3   # [s], same as DroneController.torque_disturb_compensation_time_constant
+LOW_PASS_TIME_CONSTANT = 0.3   # [s], evaluation band (matches the controller's former torque-compensation filter)
 AXIS_NAMES = ["$f_x$", "$f_y$", "$f_z$", r"$\tau_x$", r"$\tau_y$", r"$\tau_z$"]
 AXIS_UNITS = ["N", "N", "N", "N m", "N m", "N m"]
 
