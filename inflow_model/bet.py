@@ -1,6 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy.optimize import root, least_squares
+from scipy.optimize import root, least_squares, brentq
 import warnings
 
 from blade_params import Blade, APC_8x6, APC_8x6_OfficialData
@@ -224,13 +224,18 @@ class BladeElementTheory:
     
     def get_thrust_difference(self, v_i_wrapped: np.array, y: float, u_free: np.ndarray, v_forward: np.ndarray, r_disk: np.ndarray, omega_blade: float, is_ccw_blade=True):
         v_i = v_i_wrapped[0]    # compatible with scipy.optimize.root
+        thrust_diff, _ = self._get_thrust_difference_and_bet_thrust(v_i, y, u_free, v_forward, r_disk, omega_blade, is_ccw_blade)
+        return thrust_diff
+
+    def _get_thrust_difference_and_bet_thrust(self, v_i: float, y: float, u_free: np.ndarray, v_forward: np.ndarray, r_disk: np.ndarray, omega_blade: float, is_ccw_blade=True):
+        """Element thrust residual (BET - momentum) and the BET element thrust, for a scalar v_i."""
         v_flow_disk_frame = self.get_v_flow_disk_frame(u_free, v_i, v_forward, r_disk)
         df_bet = self.integrate_element_force_over_one_revolution_per_blade(y, v_flow_disk_frame, omega_blade, is_ccw_blade)
-        d_thrust_bet = self.blade.num_of_blades * df_bet[2] 
+        d_thrust_bet = self.blade.num_of_blades * df_bet[2]
         d_thrust_bemt = self.get_differential_thrust_from_momentum(v_flow_disk_frame, v_i, y)
         thrust_diff = d_thrust_bet - d_thrust_bemt
-        return thrust_diff
-    
+        return thrust_diff, d_thrust_bet
+
     def guess_initial_v_i(self, y: float, omega_blade: float, is_ccw_blade=True):
         """Make initial guess based on blade-specific static thrust data via momentum theory."""
         omega_abs = abs(omega_blade)
@@ -242,24 +247,84 @@ class BladeElementTheory:
         v_i = np.sqrt(max(thrust, 0.0) / (2 * Air.rho * self.disk_area))  # static thrust model
         return np.array([v_i])
 
+    # relative element-thrust residual |dT_BET - dT_momentum| / |dT_BET| above which solve_v_i warns
+    V_I_RESIDUAL_TOLERANCE = 1e-3
+
+    def get_axial_wind(self, u_free: np.ndarray, v_forward: np.ndarray, r_disk: np.ndarray):
+        """Axial (disk-normal, +z) component of the relative wind in the disk frame, i.e. v_flow_disk_frame[2] at v_i = 0.
+        Positive when the wind blows up through the disk (descent-like state)."""
+        return (r_disk.T@(u_free - v_forward))[2]
+
+    def guess_v_i_from_momentum(self, d_thrust: float, v_axial: float, y: float):
+        """Non-saturating, wind-aware initial guess: the momentum-theory v_i that carries the element thrust d_thrust
+        on the down-flow branch (v_i > v_axial), from 2*v_i*(v_i - v_axial)*rho*2*pi*y*dy = d_thrust.
+        With d_thrust = BET thrust at zero mass flux (v_i = v_axial) this is usually an upper bound of the root."""
+        c = Air.rho*2*np.pi*y*self.dy
+        if c <= 0:
+            return max(v_axial, 0.0) + 1.0
+        return 0.5*(v_axial + np.sqrt(v_axial**2 + 2*max(d_thrust, 0.0)/c))
+
     def solve_v_i(self, y: float, u_free: np.ndarray, v_forward: np.ndarray, r_disk: np.ndarray, omega_blade: float, is_ccw_blade=True):
-        v_i_0 = self.guess_initial_v_i(y, omega_blade, is_ccw_blade)
-        result = least_squares(
-            fun=self.get_thrust_difference,
-            x0=v_i_0,
-            args=(y, u_free, v_forward, r_disk, omega_blade, is_ccw_blade),
-            method='trf',  # or 'lm' for small problems
-            max_nfev=2000,
-            xtol=1e-6,
-            ftol=1e-6,
-            verbose=0
-        )
-        if not result.success:
-            warnings.warn(
-                f"solve_v_i did not converge: {result.message} | "
-                f"y={y:.4f}, omega={omega_blade:.2f}, v_i_0={v_i_0[0]:.4f}, v_i_solved={result.x[0]:.4f}"
+        """Solve the element inflow v_i where BET thrust equals momentum thrust, on the down-flow branch v_i > V_ax
+        (flow goes down through the disk, continuous with hover).
+
+        The residual R(v_i) = dT_BET - 2*v_i*dm_dot is bracketed and solved with brentq:
+          - at v_i = max(V_ax, 0) the mass flux |V_ax - v_i| is ~0, so R ~ dT_BET > 0 for a normally loaded blade;
+          - at large v_i the momentum term grows quadratically and the blade angle of attack falls, so R < 0.
+        If dT_BET <= 0 at the lower end and V_ax < 0 (strong climb), the root is searched on [V_ax, 0]
+        (negative v_i, still down-flow). If neither bracket exists, falls back to least_squares from a momentum guess.
+        A warning is issued if the relative thrust residual of the result exceeds V_I_RESIDUAL_TOLERANCE.
+
+        Previously least_squares started from guess_initial_v_i (~v_h, wind independent, saturates at the end of the
+        static-thrust data). With V_ax above that guess it started on the up-flow side of v_i = V_ax and stalled at a
+        non-root while reporting success. See claude/neural_fly/step4/FINDINGS.md.
+        """
+        args = (y, u_free, v_forward, r_disk, omega_blade, is_ccw_blade)
+        residual = lambda v: self._get_thrust_difference_and_bet_thrust(v, *args)[0]
+        v_axial = self.get_axial_wind(u_free, v_forward, r_disk)
+        # lower end exactly at max(V_ax, 0): the residual is continuous there (zero mass flux), so no eps offset is
+        # needed, and an exact zero (e.g. the y = 0 element in hover, or no flow at all) is returned as the root
+        v_lo = max(v_axial, 0.0)
+        r_lo, d_thrust_lo = self._get_thrust_difference_and_bet_thrust(v_lo, *args)
+
+        v_i = None
+        if r_lo == 0.0:
+            v_i = v_lo
+        elif r_lo > 0.0:
+            # expand the upper end until the residual changes sign
+            v_hi = max(self.guess_v_i_from_momentum(d_thrust_lo, v_axial, y), v_lo + 1e-3)
+            for _ in range(60):
+                if residual(v_hi) < 0.0:
+                    v_i = brentq(residual, v_lo, v_hi, xtol=1e-12, maxiter=500)
+                    break
+                v_hi = v_lo + 2.0*(v_hi - v_lo)
+        elif v_axial < 0.0:
+            v_lo_climb = v_axial
+            if residual(v_lo_climb) > 0.0:
+                v_i = brentq(residual, v_lo_climb, v_lo, xtol=1e-12, maxiter=500)
+
+        if v_i is None:
+            # no sign change found on the down-flow branch (e.g. blade at negative loading): fall back to least_squares
+            v_i_0 = np.array([self.guess_v_i_from_momentum(abs(d_thrust_lo), v_axial, y)])
+            result = least_squares(
+                fun=self.get_thrust_difference,
+                x0=v_i_0,
+                args=args,
+                method='trf',  # or 'lm' for small problems
+                max_nfev=2000,
+                xtol=1e-6,
+                ftol=1e-6,
+                verbose=0
             )
-        return result.x[0]
+            v_i = result.x[0]
+
+        r_final, d_thrust_final = self._get_thrust_difference_and_bet_thrust(v_i, *args)
+        if abs(r_final) > self.V_I_RESIDUAL_TOLERANCE*abs(d_thrust_final) + 1e-12:
+            warnings.warn(
+                f"solve_v_i did not converge: relative thrust residual {abs(r_final)/max(abs(d_thrust_final), 1e-12):.3e} | "
+                f"y={y:.4f}, omega={omega_blade:.2f}, V_ax={v_axial:.4f}, v_i_solved={v_i:.4f}"
+            )
+        return v_i
 
     def get_rotor_forces(self, u_free: np.ndarray, v_forward: np.ndarray, r_disk: np.ndarray, omega_blade: float, is_ccw_blade=True):
         """Calculate rotor forces in the disk frame.
