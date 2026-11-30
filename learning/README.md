@@ -10,7 +10,7 @@ Flights are logged by the simulators (`simulation/`, `external_sim/`) into `data
 | Label | Definition |
 |---|---|
 | disturbance force | `f_disturb_sensed_raw`, $y_f = R^\top m(\dot v + g e_3) - f$ |
-| disturbance torque | `torque_disturb_sensed_raw`, $y_\tau = J\dot\Omega + \Omega\times J\Omega - \tau_{k-1}$ (body-frame $\dot\Omega$; the torque applied during the step is the previous command) |
+| disturbance torque | `torque_disturb_sensed_raw`, $y_\tau = J\dot\Omega + \Omega\times J\Omega - \tau$ (body-frame $\dot\Omega$; $\tau$, like $f$ in the force label, is the command applied during the step, i.e. the previous tick's command) |
 
 The torque columns are written by `python -m learning.signal_post_processing --torque-only <subfolders>`. The same command also writes `omega_dot_body` and `torque_ctrl_input_prev`, the extra inputs of the v2 torque models.
 
@@ -44,13 +44,15 @@ $$
 
 ### Our proposal, WIBA: Wind-magnitude-Invariant Bilinear Adaptation (`wiba_model.py`, `wiba_trainer.py`)
 
+**WIBA uses a pure MLP basis network: no GRU, TCN or other recurrent/convolutional layer.** The time history enters only as a flattened window of input frames. (The windowed GRU above is a separate, earlier model.) See [lessons_learned.md](lessons_learned.md) for why we moved from the GRU to this design.
+
 A feed-forward network that sees the wind speed must extrapolate when it meets a wind stronger than any in training. WIBA keeps the wind magnitude out of the deployed network entirely:
 
 $$
 d = [\,\phi(x_{k-9:k});\ 1\,]^\top a, \qquad a \in \mathbb{R}^{(K+1)\times n_{out}} .
 $$
 
-- **$\phi$ (WIBANet, deployed):** a residual MLP (not a GRU) over the flattened 10-frame window. Each frame holds 29 magnitude-free features:
+- **$\phi$ (WIBANet, deployed):** a pure MLP with residual feed-forward blocks (not a GRU) over the flattened 10-frame window. Each frame holds 29 magnitude-free features:
   - attitude quaternion (4), velocity (3), body rate (3) and the four rotor speeds (4);
   - each rotor's induced velocity (4 × 3);
   - the body-frame *direction* of the relative airspeed (3), without its magnitude.

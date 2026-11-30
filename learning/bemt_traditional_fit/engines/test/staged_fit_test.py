@@ -152,13 +152,13 @@ class TestStagedEngine(unittest.TestCase):
         # Stage 1: multiseed, BET (use_bemt False)
         self.assertEqual(single_calls[0]['kind'], 'multiseed')
         self.assertFalse(single_calls[0]['use_bemt'])
-        # Stage 1.5: single, all 6 base free, coarse, BEMT on
+        # Stage 2: single, all 6 base free, coarse, BEMT on
         self.assertEqual(single_calls[1]['kind'], 'single')
         self.assertIsNone(single_calls[1]['free_indices'])
         self.assertEqual(single_calls[1]['seed_len'], 6)
         self.assertFalse(single_calls[1]['is_fine_tune'])
         self.assertTrue(single_calls[1]['use_bemt'])
-        # Stage 2: single, only the 14 offsets free, 20-vector seed, fine, BEMT on
+        # Stage 3: single, only the 14 offsets free, 20-vector seed, fine, BEMT on
         self.assertEqual(single_calls[2]['free_indices'], list(range(6, 20)))
         self.assertEqual(single_calls[2]['seed_len'], 20)
         self.assertTrue(single_calls[2]['is_fine_tune'])

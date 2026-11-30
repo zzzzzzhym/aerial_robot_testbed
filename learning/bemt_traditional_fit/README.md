@@ -17,10 +17,10 @@ Rows are subsampled by `sample_distance`, coarse first and then fine. The optimi
 | Stage | Inflow $v_i$ | What is fitted |
 |---|---|---|
 | 1 | taken from the measurement (sensed wind minus background wind), so BET needs no inner root search | the six base coefficients, global multi-start |
-| 1.5 | solved by BEMT (momentum balance) | the same six, single-start refine |
-| 2 | solved by BEMT | the CL/CD correction offsets only, base frozen |
+| 2 | solved by BEMT (momentum balance) | the same six, single-start refine |
+| 3 | solved by BEMT | the CL/CD correction offsets only, base frozen |
 
-Stage 1 follows the NeuroBEM idea: using the measured inflow removes the inner root-finding loop from the optimization and makes the global search much cheaper. Stages 1.5 and 2 then fit the model the way it is used, with the inflow solved by momentum theory.
+Stage 1 follows the NeuroBEM idea: using the measured inflow removes the inner root-finding loop from the optimization and makes the global search much cheaper. Stages 2 and 3 then fit the model the way it is used, with the inflow solved by momentum theory.
 
 ## Constrained base coefficients (`decision_var.py`)
 

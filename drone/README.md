@@ -6,25 +6,36 @@ This module holds the flight controller, the disturbance estimators that feed it
 
 `DroneController` is the geometric tracking controller on SE(3) of Lee et al. [1], extended with disturbance compensation for both force and torque.
 
-The position loop computes a desired force in the inertial frame (z up). It compensates gravity, the reference acceleration and the estimated disturbance force $\hat d_f$, which is estimated in the body frame:
+The position loop computes a desired force in the inertial frame (z up). It compensates gravity, the reference acceleration and the estimated disturbance force $\hat d_f$, which is estimated in the body frame. The desired attitude takes its thrust axis from $f_d$ and its heading from the reference $b_{1d}$. The attitude loop works on SO(3).
+
+**Continuous-time control law:**
 
 $$
-f_d = -k_x e_x - k_v e_v + m g\, e_3 + m \ddot x_d - R\, \hat d_f ,
-\qquad e_x = x - x_d,\quad e_v = v - v_d .
+\begin{aligned}
+e_x &= x - x_d \\
+e_v &= v - v_d \\
+f_d &= -k_x e_x - k_v e_v + m g\, e_3 + m \ddot x_d - R\, \hat d_f \\
+f &= f_d \cdot R e_3 \\
+b_{3d} &= f_d / \lVert f_d \rVert \\
+R_d &= [\, b_{2d}\times b_{3d},\ b_{2d},\ b_{3d} \,] \\
+e_R &= \tfrac12 \left(R_d^\top R - R^\top R_d\right)^\vee \\
+e_\Omega &= \Omega - R^\top \omega_d \\
+\tau &= W(-k_R e_R - k_\Omega e_\Omega) + \Omega \times J\Omega - J\left(\hat\Omega R^\top \omega_d - R^\top \dot\omega_d\right) + \tau_{comp} \\
+W &= \mathrm{diag}(1, 1, 0.2) \\
+T_c\, \dot\tau_{comp} &= -\tau_{comp} + \mathrm{sat}_{3\,\mathrm{N\,m}}\!\left(-\hat d_\tau\right)
+\end{aligned}
 $$
 
-The collective thrust is $f = f_d \cdot R e_3$. The desired attitude is $R_d = [\, b_{2d}\times b_{3d},\ b_{2d},\ b_{3d} \,]$, where $b_{3d} = f_d/\lVert f_d\rVert$ and the heading comes from the reference $b_{1d}$. The attitude loop works on SO(3):
+**Discretized (one controller tick $k$, step $\Delta t$):** the static laws above are evaluated on the tick-$k$ measurements and estimates, giving $f_k$ and $\tau_k$. The compensation filter becomes
 
 $$
-e_R = \tfrac12 \left(R_d^\top R - R^\top R_d\right)^\vee, \qquad e_\Omega = \Omega - R^\top \omega_d ,
+\begin{aligned}
+\alpha &= \Delta t / (T_c + \Delta t) \\
+\tau_{comp,k} &= \tau_{comp,k-1} + \alpha \left( \mathrm{sat}_{3\,\mathrm{N\,m}}(-\hat d_{\tau,k}) - \tau_{comp,k-1} \right)
+\end{aligned}
 $$
 
-$$
-\tau = W(-k_R e_R - k_\Omega e_\Omega) + \Omega \times J\Omega - J\left(\hat\Omega R^\top \omega_d - R^\top \dot\omega_d\right) + \tau_{comp},
-\qquad W = \mathrm{diag}(1, 1, 0.2).
-$$
-
-- **Torque compensation:** $\tau_{comp}$ is the negated estimate $-\hat d_\tau$, saturated at 3 N m and passed through a first-order low-pass with a 0.3 s time constant. The measured torque uses the *commanded* torque, so the estimate also absorbs motor lag. Feeding it back unfiltered would create positive feedback, and wind moments are slow anyway.
+- **Torque compensation:** $\tau_{comp}$ is the negated estimate $-\hat d_\tau$, saturated at 3 N m and passed through a first-order low-pass with time constant $T_c$ = 0.3 s. The measured torque uses the *commanded* torque, so the estimate also absorbs motor lag. Feeding it back unfiltered would create positive feedback, and wind moments are slow anyway.
 - **Disabling it:** `is_compensating_torque_disturbance = False` zeroes $\tau_{comp}$. Every estimator still runs and logs its torque estimate.
 - **Saturation:** the feedback force and the disturbance-force compensation are each norm-saturated at 30 N.
 - **Gains:** $k_x, k_v, k_R, k_\Omega$ live in `parameters.Control`.
@@ -35,24 +46,47 @@ $$
 
 The controller measures the disturbance in the body frame from the rigid-body equations. These measurements are both the estimators' input and the learning labels (see [learning](../learning/README.md)):
 
+**Continuous time:**
+
 $$
-y_f = R^\top m\,(\dot v + g e_3) - f, \qquad
-y_\tau = J\dot\Omega + \Omega \times J\Omega - \tau_{k-1}.
+\begin{aligned}
+y_f &= R^\top m\,(\dot v + g e_3) - f \\
+y_\tau &= J\dot\Omega + \Omega \times J\Omega - \tau
+\end{aligned}
 $$
 
-The torque uses the torque actually applied during the step, which is the previous command $\tau_{k-1}$. `learning/signal_post_processing.py` rebuilds the same torque label from logged flights.
+**Discretized (tick $k$):**
+
+$$
+\begin{aligned}
+y_{f,k} &= R_k^\top m\,(\dot v_k + g e_3) - f_{k-1} \\
+y_{\tau,k} &= J\dot\Omega_k + \Omega_k \times J\Omega_k - \tau_{k-1}
+\end{aligned}
+$$
+
+The thrust and torque are those applied during the step that produced the measured $\dot v_k$ and $\dot\Omega_k$, i.e. the previous tick's command. The estimator runs before the controller computes the new command, so the force and the torque terms both lag by one tick. `learning/signal_post_processing.py` rebuilds the same torque label from logged flights.
 
 ## Disturbance estimators (`disturbance_estimator.py`)
 
-All estimators share one adaptive core, `UnitDisturbance`. Each force or torque axis $i$ is modelled as a linear combination of basis functions, $d_i = \phi(x)^\top a_i$, and the coefficients $a_i$ are adapted online. The core is the composite adaptation law of Neural-Fly [2], discretized as a Kalman filter for numerical stability:
+All estimators share one adaptive core, `UnitDisturbance`. Each force or torque axis $i$ is modelled as a linear combination of basis functions, $d_i = \phi(x)^\top a_i$, and the coefficients $a_i$ are adapted online. The core is the composite adaptation law of Neural-Fly [2].
+
+**Continuous time** (Neural-Fly [2], eqs. 8–9):
 
 $$
-K = P\phi\,(\phi^\top P \phi + R)^{-1}, \qquad
-\hat a^{+} = \hat a - \Lambda \hat a\, \Delta t + K\,(y_i - \phi^\top \hat a) + P\phi\, s_i\, \Delta t ,
+\begin{aligned}
+\dot{\hat a} &= -\Lambda \hat a - P\phi R^{-1}(\phi^\top \hat a - y_i) + P\phi\, s_i \\
+\dot P &= -2\Lambda P + Q - P\phi R^{-1}\phi^\top P
+\end{aligned}
 $$
 
+**Discretized (tick $k$):** a forward-Euler step of the law above was numerically unstable, so the implementation uses a discrete Kalman filter update (Joseph form for $P$):
+
 $$
-P^{+} = (I - K\phi^\top) P (I - K\phi^\top)^\top + K R K^\top + Q\,\Delta t .
+\begin{aligned}
+K_k &= P_k\phi_k\,(\phi_k^\top P_k \phi_k + R)^{-1} \\
+\hat a_{k+1} &= \hat a_k - \Lambda \hat a_k\, \Delta t + K_k\,(y_{i,k} - \phi_k^\top \hat a_k) + P_k\phi_k\, s_{i,k}\, \Delta t \\
+P_{k+1} &= (I - K_k\phi_k^\top) P_k (I - K_k\phi_k^\top)^\top + K_k R K_k^\top + Q\,\Delta t
+\end{aligned}
 $$
 
 - **Composite tracking error $s$:** $e_v$ for the force axes and $e_\Omega$ for the torque axes. The torque part is used only while torque compensation is on; otherwise it is 0.
