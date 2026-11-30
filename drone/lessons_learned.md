@@ -21,7 +21,7 @@ Feeding back the torque estimate cuts the steady pitch error by two thirds and t
 
 ## 2. Filter and saturate the torque compensation
 
-The measured disturbance torque, $y_\tau = J\dot\Omega + \Omega\times J\Omega - \tau_{k-1}$, uses the *commanded* torque. Any motor lag or saturation therefore shows up in the estimate as disturbance. Feeding that back at full bandwidth creates a positive-feedback path through the actuators.
+The measured disturbance torque, $y_\tau = J\dot\Omega + \Omega\times J\Omega - \tau$, uses the *commanded* torque (the previous tick's command, see the [drone README](README.md#measured-disturbance)). Any motor lag or saturation therefore shows up in the estimate as disturbance. Feeding that back at full bandwidth creates a positive-feedback path through the actuators.
 
 The controller therefore:
 - saturates the compensation at 3 N m;
