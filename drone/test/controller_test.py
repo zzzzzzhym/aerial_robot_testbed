@@ -86,8 +86,6 @@ class TestTorqueDisturbanceCompensation(unittest.TestCase):
         controller.disturbance_estimator_choice = choice
         controller.is_compensating_torque_disturbance = True
         controller.max_torque_disturb_compensation = 3.0
-        controller.torque_disturb_compensation_time_constant = 0.3
-        controller.torque_disturb_compensation_dt = 0.01
         controller.torque_disturb_compensation = np.zeros(3)
         controller.f_disturb, controller.torque_disturb = np.array([1.0, 0, 0]), np.array([0.1, -2.0, 0.0])
         controller.f_disturb_base, controller.torque_disturb_base = np.array([2.0, 0, 0]), np.array([0.0, 0.5, 0.0])
@@ -118,20 +116,13 @@ class TestTorqueDisturbanceCompensation(unittest.TestCase):
         controller = self.make_controller()
         controller.is_compensating_torque_disturbance = False
         np.testing.assert_array_equal(controller.get_torque_disturb_compensation(), np.zeros(3))
-        for _ in range(50):
-            controller.step_torque_disturb_compensation()
-        np.testing.assert_array_equal(controller.torque_disturb_compensation, np.zeros(3))
 
-    def test_compensation_low_pass(self):
+    def test_compensation_has_no_extra_filter(self):
+        """Like the force path: the compensation is -estimate (saturated) on the same tick, no lag."""
         controller = self.make_controller()
-        first = controller.step_torque_disturb_compensation().copy()
-        np.testing.assert_allclose(first, np.array([-0.1, 2.0, 0.0])*0.01/0.31)
-        for _ in range(30 - 1):     # one time constant -> ~63 % of the target
-            controller.step_torque_disturb_compensation()
-        np.testing.assert_allclose(controller.torque_disturb_compensation[1], 2.0*(1 - (0.3/0.31)**30), rtol=1e-12)
-        for _ in range(1000):
-            controller.step_torque_disturb_compensation()
-        np.testing.assert_allclose(controller.torque_disturb_compensation, [-0.1, 2.0, 0.0], atol=1e-9)
+        np.testing.assert_allclose(controller.get_torque_disturb_compensation(), [-0.1, 2.0, 0.0])
+        controller.torque_disturb = np.array([0.0, 1.0, 0.0])
+        np.testing.assert_allclose(controller.get_torque_disturb_compensation(), [0.0, -1.0, 0.0])
 
     def make_controller_with_mock_estimators(self):
         controller = self.make_controller()

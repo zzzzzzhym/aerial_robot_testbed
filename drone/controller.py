@@ -114,10 +114,8 @@ class DroneController(simulation.scenario.Controller):
         self.b_2d_norm_min = 1e-3   # minimum norm to avoid singularity
         self.max_torque = 10.0  # maximum torque
         self.max_torque_disturb_compensation = 3.0  # disturbance compensation torque saturation
-        # first-order low-pass on the torque compensation: the sensed torque uses the commanded torque, so
-        # the estimate also absorbs motor lag / saturation; feeding that back unfiltered is positive feedback.
-        self.torque_disturb_compensation_time_constant = 0.3  # [s] (wind moments are slow)
-        self.torque_disturb_compensation_dt = 0.01  # [s] controller step, same as the estimators' dt
+        # torque compensation is applied like the force compensation: -estimate, saturated, no extra filter.
+        # Its bandwidth comes from the estimator (R, Q, lambda and the composite tracking error e_omega).
         self.torque_disturb_compensation = np.array([0.0, 0.0, 0.0])
 
         self._log_data = {
@@ -441,9 +439,9 @@ class DroneController(simulation.scenario.Controller):
         self._log("torque_feedback", torque_feedback)
         self._log("torque_coriolis", torque_coriolis)
         self._log("torque_feedforward", torque_feedforward)
-        torque_disturb_compensation = self.step_torque_disturb_compensation()
-        self._log("torque_disturb_compensation", torque_disturb_compensation)
-        self.torque = torque_feedback + torque_coriolis + torque_feedforward + torque_disturb_compensation
+        self.torque_disturb_compensation = self.get_torque_disturb_compensation()
+        self._log("torque_disturb_compensation", self.torque_disturb_compensation)
+        self.torque = torque_feedback + torque_coriolis + torque_feedforward + self.torque_disturb_compensation
 
         # torque saturation
         self.torque = utils.saturate_vector_norm(self.torque, self.max_torque)
@@ -458,13 +456,6 @@ class DroneController(simulation.scenario.Controller):
             return np.zeros(3)
         _, torque_disturb_selected = self.get_selected_disturbance()
         return utils.saturate_vector_norm(-torque_disturb_selected, self.max_torque_disturb_compensation)
-
-    def step_torque_disturb_compensation(self) -> np.ndarray:
-        """First-order low-pass of get_torque_disturb_compensation (time constant torque_disturb_compensation_time_constant)."""
-        alpha = self.torque_disturb_compensation_dt/(self.torque_disturb_compensation_time_constant + self.torque_disturb_compensation_dt)
-        self.torque_disturb_compensation = self.torque_disturb_compensation + alpha*(
-            self.get_torque_disturb_compensation() - self.torque_disturb_compensation)
-        return self.torque_disturb_compensation
 
     def step_desired_pose(self, ref: trajectory.TrajectoryReference):
         b_3d, b_3d_dot, b_3d_dot2 = utils.get_unit_vector_derivatives(self.f_d,
