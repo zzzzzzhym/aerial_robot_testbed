@@ -3,7 +3,8 @@ Isolates the wind MAGNITUDE so it is never a deployed-network input, and recover
 
     d = [phi(state); 1] @ a        (d = force, force+torque, or torque -- see "labels" below)
 
-  - phi(state): a flattened-window ResMLP basis, DEPLOYED. Its inputs are ONLY in-domain,
+  - phi(state): a flattened-window ResMLP basis (default; "basis": "gru" in the checkpoint selects a
+    GRU over the same window, the Step-5 ablation), DEPLOYED. Its inputs are ONLY in-domain,
     magnitude-FREE features -- quaternion, ego velocity v, sensed body rate, rotor speeds,
     rotor INDUCED velocity v_i = sensed_wind - local_wind + rotor_velocity (in-domain even at an
     OOD background wind), and the flow DIRECTION unit(R^T(wind - v)) with NO magnitude. Because
@@ -129,16 +130,57 @@ class _ResMLP(nn.Module):
         return self.out(self.out_ln(h))
 
 
-class WIBANet(nn.Module):
-    """Flattened-window ResMLP -> phi(state) in R^K with a bias column appended -> [N, K+1]."""
-    def __init__(self, in_dim: int, k: int, width: int = 256, blocks: int = 3):
+class _WindowGRU(nn.Module):
+    """GRU over the window frames (oldest first) -> LayerNorm(last hidden) -> Linear -> dout.
+    Takes the SAME flattened, normalized window as _ResMLP and reshapes it to [N, window, frame_dim],
+    so normalization, features and the streaming buffer are shared with the MLP basis."""
+    def __init__(self, frame_dim, dout, hidden=224, layers=2):
         super().__init__()
-        self.net = _ResMLP(in_dim, k, width=width, blocks=blocks)
+        self.frame_dim = frame_dim
+        self.gru = nn.GRU(frame_dim, hidden, num_layers=layers, batch_first=True)
+        self.out_ln = nn.LayerNorm(hidden)
+        self.out = nn.Linear(hidden, dout)
+
+    def forward(self, x):
+        seq = x.reshape(len(x), -1, self.frame_dim)    # flattened window is frame-major, oldest first
+        h, _ = self.gru(seq)
+        return self.out(self.out_ln(h[:, -1]))
+
+
+BASIS_TYPES = ("mlp", "gru")
+
+
+class WIBANet(nn.Module):
+    """Window -> phi(state) in R^K with a bias column appended -> [N, K+1].
+
+    basis = "mlp" (default): ResMLP over the flattened window (width, blocks).
+    basis = "gru": GRU over the window frames (frame_dim, gru_hidden, gru_layers); same input and output."""
+    def __init__(self, in_dim: int, k: int, width: int = 256, blocks: int = 3, basis: str = "mlp",
+                 frame_dim: int = None, gru_hidden: int = 224, gru_layers: int = 2):
+        super().__init__()
+        if basis == "mlp":
+            self.net = _ResMLP(in_dim, k, width=width, blocks=blocks)
+        elif basis == "gru":
+            if frame_dim is None or in_dim % frame_dim:
+                raise ValueError(f"gru basis needs frame_dim dividing in_dim ({in_dim}), got {frame_dim}")
+            self.net = _WindowGRU(frame_dim, k, hidden=gru_hidden, layers=gru_layers)
+        else:
+            raise ValueError(f"basis must be one of {BASIS_TYPES}, got {basis!r}")
         self.k = k
+        self.basis = basis
 
     def forward(self, x):                             # [N, window*frame_dim] -> [N, K+1]
         phi = self.net(x)
         return torch.cat([phi, torch.ones(len(x), 1, device=x.device, dtype=x.dtype)], dim=1)
+
+
+def make_wiba_net(pkg: dict) -> WIBANet:
+    """WIBANet with the architecture recorded in a checkpoint (no "basis" key = the MLP basis)."""
+    window, frame_dim = int(pkg["window"]), int(pkg["frame_dim"])
+    return WIBANet(window * frame_dim, int(pkg["K"]),
+                   width=int(pkg.get("width", 256)), blocks=int(pkg.get("blocks", 3)),
+                   basis=pkg.get("basis", "mlp"), frame_dim=frame_dim,
+                   gru_hidden=int(pkg.get("gru_hidden", 224)), gru_layers=int(pkg.get("gru_layers", 2)))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -165,9 +207,7 @@ class WIBAEstimator:
         self.extra_fields = [(name, dims) for name, dims in pkg.get("extra_fields", [])]
         self.labels = tuple(pkg.get("labels", ("force",)))
         self.in_dim = self.window * self.frame_dim
-        self.net = WIBANet(self.in_dim, self.K,
-                                    width=int(pkg.get("width", 256)),
-                                    blocks=int(pkg.get("blocks", 3)))
+        self.net = make_wiba_net(pkg)
         self.net.load_state_dict(pkg["net"]); self.net.float(); self.net.eval()
         self.x_mean = np.asarray(pkg["x_mean"], float)     # [window*frame_dim]
         self.x_scale = np.asarray(pkg["x_scale"], float)   # multiplicative (1/std)

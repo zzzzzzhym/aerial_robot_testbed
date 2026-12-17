@@ -1,5 +1,31 @@
 ## Introduction
-![system diagram](readme_assets/images/learning_module_system_diagram.svg)
+
+```mermaid
+flowchart LR
+    sim["simulation/ (in-house, BEMT)<br/>external_sim/ (CFD)"] -->|flight logs| csv["data/training/&lt;subfolder&gt;/*.csv"]
+    csv --> spp["signal_post_processing.py<br/>derived + torque columns"]
+
+    subgraph adapter_path ["Adapter pipeline (training_manager.PipelineFactory)"]
+        direction TB
+        df["data_factory.py<br/>(inputs/labels from config/&lt;model&gt;/input_label_map.yaml)"] --> norm["normalization.py"]
+        norm --> tr["trainer.py"]
+        norm --> va["validator.py"]
+    end
+
+    subgraph wiba_path ["WIBA (standalone)"]
+        direction TB
+        wt["wiba_trainer.py<br/>φ-net + throw-away a-net"]
+    end
+
+    spp -->|"DAIML, sequence net,<br/>SimpleNet, RotorNet"| df
+    spp -->|WIBA| wt
+    tr --> pth["learning/model/*.pth"]
+    wt -->|"φ-net + a0 only"| pth
+
+    pth --> est["drone/disturbance_estimator.py<br/>(+ wiba_model.WIBAEstimator)"]
+    est -->|"online adaptation of a"| ctrl["drone/controller.py"]
+    est --> replay["drone/estimator_replay.py<br/>(offline comparison)"]
+```
 
 The learning module turns logged flights into disturbance models that the controller's estimators deploy (see [drone](../drone/README.md)). Its other part, the BEMT parameter fitting, is described in [bemt_traditional_fit](bemt_traditional_fit/README.md).
 
@@ -61,6 +87,36 @@ $$
 
 #### Training: a throw-away wind network instead of condition classification
 
+```mermaid
+flowchart LR
+    subgraph train ["1 · Training (wiba_trainer.py)"]
+        direction LR
+        x["window x_{k-9:k}<br/>magnitude-free features"] --> phi["φ-net (WIBANet, pure MLP)"]
+        w["wind magnitude ‖w‖<br/>(per sample)"] --> anet["a-net (CoefficientNet)"]
+        phi -->|"φ(x)"| bil(("[φ; 1]ᵀ a"))
+        anet -->|"a(‖w‖)"| bil
+        bil --> loss["MSE vs. measured<br/>force / torque"]
+    end
+
+    subgraph drop ["2 · Drop the a-net"]
+        direction LR
+        ckpt["checkpoint saves φ-net,<br/>normalization, a0 prior<br/>a-net discarded ✗"]
+    end
+
+    subgraph deploy ["3 · Deployment (WIBAEstimator)"]
+        direction LR
+        x2["window x_{k-9:k}"] --> phi2["frozen φ-net"]
+        phi2 --> bil2(("[φ; 1]ᵀ â"))
+        rls["RLS, forgetting 0.98<br/>(starts from a0)"] -->|"â"| bil2
+        bil2 --> d["d̂ → controller"]
+        meas["measured disturbance"] --> rls
+    end
+
+    train --> drop --> deploy
+```
+
+The a-net only exists to shape φ during training. Once training ends it is dropped, and the wind magnitude it consumed is replaced by the online estimate â.
+
 - **WIBA:** a hypernetwork (`CoefficientNet`) maps the wind magnitude of *each sample* to the coefficients $a$, and is trained jointly with $\phi$. Because $a$ can depend on nothing but the magnitude, $\phi$ is forced to explain everything else and becomes a wind-invariant basis. After training, the wind network is **thrown away**: only $\phi$ (plus a prior $a_0$) is deployed.
 - **DAIML (for contrast):** each training dataset is one discrete wind condition with its own least-squares $a$. A discriminator $h$ is trained with a cross-entropy loss to classify the condition ID from $\phi$, and $\phi$ is trained adversarially against it. Wind enters training only as a discrete class label.
 - **What this buys:**
@@ -79,6 +135,10 @@ $$
 Torque variants:
 - v1 (`python -m learning.wiba_trainer shared`): one basis for force and torque, $n_{out} = 6$.
 - v2 (`... torque`): a separate torque basis with $\dot\Omega$ and the previous torque as inputs.
+
+MLP vs GRU basis (ablation): `--basis gru` (`WIBANet(basis="gru")`) swaps the ResMLP for a 2 × 224 GRU over the same window, at the same size (0.478 M vs 0.475 M parameters). Everything else stays the same. `python -m learning.wiba_basis_comparison train|evaluate|plot` trains both bases on 5 seeds with a block hold-out and compares their streaming force and torque errors.
+
+The GRU is slightly better in-domain and near a wall. It is slightly worse at out-of-domain wind: force 1.25 vs 1.16 N at x = −7 m/s, and 1.77 vs 1.68 N at x = −9 m/s. It also costs 3.6× the inference time, so the MLP stays the default. See [lessons learned §5](lessons_learned.md#5-a-gru-basis-inside-wiba-does-not-help-out-of-domain).
 
 ### BEMT-infused networks (`config/bemt_*`)
 
