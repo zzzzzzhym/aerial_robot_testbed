@@ -76,6 +76,24 @@ The fix is DAIML's structure (Neural-Fly), applied to our inputs: the network pr
 - **The basis transfers:** online fitting (1.11) matches the best constant $a$ for the whole run (1.10).
 - **Network choice:** WIBA's basis is a residual MLP over the flattened 10-frame window, not a GRU. Once the wind is out of the basis, the window carries the history, and in-domain the two architectures tie within noise (Lesson 2).
 
+## 5. A GRU basis inside WIBA does not help out of domain
+
+Lesson 3 was about a GRU *with the wind as an input*. The explicit ablation puts a GRU in place of the MLP *as the WIBA basis*. Everything else is identical: inputs, window, normalization, force + torque labels, hypernetwork training, online RLS, and a matched size (0.478 M vs 0.475 M parameters). We trained 5 seeds of each and scored the streaming RLS estimate (`learning/wiba_basis_comparison.py`; numbers in `claude/neural_fly/WORKLOG.md`, Step 5):
+
+| Force RMSE [N], mean of 5 seeds | MLP basis | GRU basis |
+|---|---|---|
+| In-domain hold-out (last 15 % of each training flight) | 1.39 | 1.36 |
+| Near a wall, z = ±5 m/s | 1.65 | 1.57 |
+| OOD wind (−7, 0, −1) | **1.16** | 1.25 |
+| OOD wind (−9, 0, −1), 5 runs | **1.68** | 1.77 |
+
+- **Same pattern as Lessons 2–3, much weaker:** the GRU is slightly better in-domain and slightly worse out of domain. Isolating the wind magnitude removes most of the GRU's OOD weakness (1.77 N here vs 3.0–3.7 N as a direct predictor), but the simpler basis still transfers a little better.
+- **Torque:** the GRU is 10–25 % better in the 0.3 s band in-domain and near the wall, but the absolute gain is ≤ 0.015 N m.
+- **Online load:** the GRU does not reduce it. Both bases need the same forgetting factor; neither works well without adaptation.
+- **Cost:** ~5× the training time and 3.6× the inference time per tick.
+
+So the MLP stays the default, and `basis: gru` remains available as an option.
+
 ## Cautions
 
 - **The forgetting factor dominates open-loop OOD error.** Changing the forgetting factor of the online fit from 0.995 to 0.95 moved the OOD error by ~0.9 N. All basis-architecture changes together moved it by ~0.1 N (Step 5).
@@ -83,4 +101,5 @@ The fix is DAIML's structure (Neural-Fly), applied to our inputs: the network pr
 
   So the value of a good basis is not mainly lower open-loop error. It lets the online estimator adapt more slowly, and therefore more stably, for the same accuracy; that is what matters in closed loop. In the CFD simulator, WIBA and DAIML both settle to 0.15 m position RMSE on the Neural-Fly figure-8 (see the root README).
 - **The OOD results come from single runs.** Each wind uses one flight of 600–1200 frames, so treat differences under ~0.3 N as noise.
+- **The WIBA RLS diverges after ~17 s of streaming (open issue, fix proposed).** The update `P = (P − g φᵀP)/λ` never removes the round-off antisymmetric part of P, and the division by λ amplifies it by λ⁻ᵏ. Near k ≈ ln(10¹⁶)/(−ln λ) (≈ 18 s at λ = 0.98, 7 s at 0.95) P turns indefinite and the estimate explodes. This happens for both bases, on every 20 s training flight and in every in-house closed-loop run. The CFD flights so far were ≤ 12 s, which is why it never showed. Re-symmetrizing P each step removes it (see `claude/neural_fly/WORKLOG.md`, Step 5).
 - **Torque labels:** predictive inputs only. Giving a torque model $\dot\Omega$ and the previous torque command (every term of the measured torque) lets it reconstruct the measurement instead of predicting it (see `claude/neural_fly/WORKLOG.md`, Step 1).

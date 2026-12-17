@@ -3,7 +3,7 @@
 Builds the two kernel groups and fits them jointly, then saves a checkpoint consumable by
 learning/wiba_model.py:WIBAEstimator (which runs the phi basis + online RLS):
 
-  phi-net (DEPLOYED)  : WIBANet -- flattened-window ResMLP over magnitude-FREE features
+  phi-net (DEPLOYED)  : WIBANet -- flattened-window ResMLP (basis="gru": a GRU over the same window) over magnitude-FREE features
                         (q, v, sensed_omega, rotor speed, kinematic induced velocity v_i, flow
                         direction). Shared with inference via wiba_model.basis_frame_from_fields.
   a-net   (TRAINING)  : CoefficientNet -- a hypernetwork mapping the wind MAGNITUDE (the single OOD
@@ -25,6 +25,7 @@ Run (from repo root):
     python -m learning.wiba_trainer                 # force-only (original)
     python -m learning.wiba_trainer shared          # v1: force + torque on one phi
     python -m learning.wiba_trainer torque          # v2: torque-only phi with extra inputs
+    python -m learning.wiba_trainer shared --basis gru   # v1 with a GRU basis (Step-5 ablation)
 """
 import sys
 import glob
@@ -41,6 +42,8 @@ from learning.wiba_model import WIBANet, BASIS_FRAME_DIM, quat_to_R
 torch.set_default_dtype(torch.float32)
 
 WINDOW, K, WIDTH, BLOCKS = 10, 16, 256, 3
+GRU_HIDDEN, GRU_LAYERS = 224, 2   # basis="gru": 2 x 224 matches the 3 x 256 ResMLP in size (~0.47 M params)
+VAL_FRAC = 0.15
 DEV = torch.device("cpu")
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DEFAULT_TRAIN = os.path.join(REPO, "data", "training", "wind_free_space_training_cfd_our_proposal")
@@ -130,13 +133,33 @@ def _load(files, labels=("force",), extra_fields=()):
     return np.concatenate(Xs), np.concatenate(Cs), np.concatenate(Ys), spans
 
 
+def split_indices(spans, val_mode: str = "random", val_frac: float = VAL_FRAC, seed: int = 0):
+    """(train, val) window indices. "random": a random val_frac of all windows (the original split;
+    overlapping windows put near-copies of val samples in train). "block": the last val_frac of every
+    file's windows (a time block the basis never sees -- an honest in-domain hold-out)."""
+    n = sum(n_ for _, n_ in spans)
+    if val_mode == "random":
+        perm = np.random.default_rng(seed).permutation(n); nv = int(val_frac * n)
+        return perm[nv:], perm[:nv]
+    if val_mode == "block":
+        tr, va = [], []
+        for s, n_ in spans:
+            nv = int(val_frac * n_)
+            tr.append(np.arange(s, s + n_ - nv)); va.append(np.arange(s + n_ - nv, s + n_))
+        return np.concatenate(tr), np.concatenate(va)
+    raise ValueError(f"val_mode must be 'random' or 'block', got {val_mode!r}")
+
+
 def train_and_save(train_dir: str = DEFAULT_TRAIN, out_path: str = DEFAULT_OUT,
                    seeds=(0, 1, 2), epochs: int = 250, verbose: bool = True,
-                   labels=("force",), extra_fields=()):
+                   labels=("force",), extra_fields=(), basis: str = "mlp", val_mode: str = "random"):
     """Train the phi/a split on every CSV in train_dir; save the best-val phi basis checkpoint.
     labels: outputs of the basis (see module doc); extra_fields: per-frame inputs appended to the
     29 basis features. Force-only keeps the original selection metric (physical RMSE in N); with
-    torque the metric is the per-axis normalized RMSE (N and N m are not commensurable)."""
+    torque the metric is the per-axis normalized RMSE (N and N m are not commensurable).
+    basis: "mlp" (ResMLP over the flattened window, default) or "gru" (GRU over the window frames);
+    everything else (features, normalization, a-net, loss, split, selection) is identical.
+    val_mode: "random" (default, original) or "block" (see split_indices)."""
     labels = tuple(labels); extra_fields = [(name, list(dims) if dims is not None else None)
                                              for name, dims in extra_fields]
     files = sorted(glob.glob(os.path.join(train_dir, "*.csv")))
@@ -146,50 +169,57 @@ def train_and_save(train_dir: str = DEFAULT_TRAIN, out_path: str = DEFAULT_OUT,
     n_out = Ytr.shape[1]
     frame_dim = Xtr.shape[1] // WINDOW
     is_force_only = labels == ("force",)
-    xs = _Std(Xtr); ys_sc = Ytr.std(0); ys_sc[ys_sc < 1e-6] = 1
-    cs = _Std(Ctr)
+    tr, va = split_indices(spans, val_mode)
+    fit = slice(None) if val_mode == "random" else tr    # block split: statistics from training windows only
+    xs = _Std(Xtr[fit]); ys_sc = Ytr[fit].std(0); ys_sc[ys_sc < 1e-6] = 1
+    cs = _Std(Ctr[fit])
     T = lambda x: torch.tensor(np.asarray(x), dtype=torch.float32)
-    rng = np.random.default_rng(0); perm = rng.permutation(len(Xtr)); nv = int(0.15 * len(Xtr))
-    va, tr = perm[:nv], perm[nv:]
     Xt, Ct, Yt = T(xs.f(Xtr[tr])), T(cs.f(Ctr[tr])), T(Ytr[tr])
     Xv, Cv, Yv = T(xs.f(Xtr[va])), T(cs.f(Ctr[va])), Ytr[va]
     Xall = T(xs.f(Xtr)); fsc = T(ys_sc)
     in_dim = WINDOW * frame_dim
 
-    best_basis, best_val = None, 1e9
+    best_basis, best_val, best_seed = None, 1e9, None
     for sd in seeds:
         torch.manual_seed(sd); np.random.seed(sd)
-        basis = WIBANet(in_dim, K, width=WIDTH, blocks=BLOCKS).to(DEV)
-        anet = CoefficientNet(Ct.shape[1], K, n_out).to(DEV)
-        opt = torch.optim.Adam(list(basis.parameters()) + list(anet.parameters()), 5e-4, weight_decay=1e-5)
+        basis_net = WIBANet(in_dim, K, width=WIDTH, blocks=BLOCKS, basis=basis, frame_dim=frame_dim,
+                            gru_hidden=GRU_HIDDEN, gru_layers=GRU_LAYERS).float().to(DEV)
+        # .float(): learning.model / trainer / validator set the global default tensor type to double on
+        # import (e.g. via learning.signal_post_processing), which would otherwise make these nets float64
+        anet = CoefficientNet(Ct.shape[1], K, n_out).float().to(DEV)
+        opt = torch.optim.Adam(list(basis_net.parameters()) + list(anet.parameters()), 5e-4, weight_decay=1e-5)
         crit = nn.MSELoss(); best = 1e9; bstate = None; bad = 0
         for ep in range(epochs):
-            basis.train(); anet.train(); pm = torch.randperm(len(Xt))
+            basis_net.train(); anet.train(); pm = torch.randperm(len(Xt))
             for i in range(0, len(Xt), 1024):
                 b = pm[i:i + 1024]; opt.zero_grad()
-                fpred = torch.einsum("bk,bka->ba", basis(Xt[b]), anet(Ct[b]))
+                fpred = torch.einsum("bk,bka->ba", basis_net(Xt[b]), anet(Ct[b]))
                 loss = crit(fpred / fsc, Yt[b] / fsc); loss.backward(); opt.step()
-            basis.eval(); anet.eval()
+            basis_net.eval(); anet.eval()
             with torch.no_grad():
-                fv = torch.einsum("bk,bka->ba", basis(Xv), anet(Cv)).numpy()
+                fv = torch.einsum("bk,bka->ba", basis_net(Xv), anet(Cv)).numpy()
             r = float(np.sqrt(np.mean((fv - Yv) ** 2))) if is_force_only else \
                 float(np.sqrt(np.mean(((fv - Yv) / ys_sc) ** 2)))
             if r < best - 1e-4:
-                best = r; bstate = {k_: v_.clone() for k_, v_ in basis.state_dict().items()}; bad = 0
+                best = r; bstate = {k_: v_.clone() for k_, v_ in basis_net.state_dict().items()}; bad = 0
             else:
                 bad += 1
                 if bad > 30:
                     break
-        basis.load_state_dict(bstate); basis.eval()
+        basis_net.load_state_dict(bstate); basis_net.eval()
         if verbose:
             print(f"  seed {sd}: in-dom joint val = {best:.3f}", flush=True)
         if best < best_val:
-            best_val, best_basis = best, basis
+            best_val, best_basis, best_seed = best, basis_net, sd
 
     # a0 prior = mean per-condition least-squares a on the saved basis (physical units)
     with torch.no_grad():
         Phi_all = best_basis(Xall).numpy()
-    a0 = np.mean([np.linalg.lstsq(Phi_all[s:s + n], Ytr[s:s + n], rcond=None)[0] for s, n in spans], 0)
+    is_train = np.ones(len(Xtr), bool)                             # random split: all windows (original)
+    if val_mode == "block":                                        # block split: training windows only
+        is_train[:] = False; is_train[tr] = True
+    a0 = np.mean([np.linalg.lstsq(Phi_all[s:s + n][is_train[s:s + n]], Ytr[s:s + n][is_train[s:s + n]],
+                                  rcond=None)[0] for s, n in spans], 0)
 
     pkg = {
         "net": best_basis.state_dict(),
@@ -198,11 +228,14 @@ def train_and_save(train_dir: str = DEFAULT_TRAIN, out_path: str = DEFAULT_OUT,
         "window": WINDOW, "K": K, "frame_dim": frame_dim, "width": WIDTH, "blocks": BLOCKS,
         "labels": list(labels), "extra_fields": extra_fields,
         "label_scale": ys_sc.astype(np.float32),
+        "basis": basis, "gru_hidden": GRU_HIDDEN, "gru_layers": GRU_LAYERS,
+        "val_mode": val_mode, "val_frac": VAL_FRAC, "val_metric": best_val, "seed": best_seed,
     }
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     torch.save(pkg, out_path)
     if verbose:
-        print(f"saved {out_path}  (best-val seed, val={best_val:.3f}, K={K}, window={WINDOW}, labels={labels})")
+        print(f"saved {out_path}  (best-val seed {best_seed}, val={best_val:.3f}, K={K}, window={WINDOW}, "
+              f"labels={labels}, basis={basis}, val_mode={val_mode})")
     return out_path
 
 
@@ -214,6 +247,13 @@ VARIANTS = {
 
 
 if __name__ == "__main__":
-    variant = VARIANTS[sys.argv[1] if len(sys.argv) > 1 else "force"]
-    train_and_save(out_path=os.path.join(REPO, "learning", "model", variant["out"]),
-                   labels=variant["labels"], extra_fields=variant["extra_fields"])
+    import argparse
+    ap = argparse.ArgumentParser(description="Train a WIBA basis (see module doc).")
+    ap.add_argument("variant", nargs="?", default="force", choices=sorted(VARIANTS))
+    ap.add_argument("--basis", default="mlp", choices=["mlp", "gru"],
+                    help="basis network (default mlp); gru saves to <name>_gru.pth")
+    args = ap.parse_args()
+    variant = VARIANTS[args.variant]
+    out = variant["out"] if args.basis == "mlp" else variant["out"].replace(".pth", "_gru.pth")
+    train_and_save(out_path=os.path.join(REPO, "learning", "model", out),
+                   labels=variant["labels"], extra_fields=variant["extra_fields"], basis=args.basis)
