@@ -28,13 +28,16 @@ class Manager:
                drone_params=drone.parameters.P600(), 
                propeller_params=drone.propeller.apc_8x6, 
                disturbance_model=drone.disturbance_model.WallContact(),
-               dt_dynamics=0.005) -> None:
+               dt_dynamics=0.005,
+               dynamics: str = scenario_factory.DEFAULT_DYNAMICS) -> None:
+        """dynamics: a key of scenario_factory.DYNAMICS_BACKENDS."""
         self.scenario = scenario_factory.Factory.make_scenario(
             trajectory, 
             drone_params, 
             propeller_params, 
             disturbance_model,
-            dt_dynamics)
+            dt_dynamics,
+            dynamics)
         self.engine = engine.Engine(self.scenario)        
 
     def run(self, t_end: float) -> None:

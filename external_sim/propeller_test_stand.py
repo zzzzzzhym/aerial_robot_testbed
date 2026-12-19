@@ -1,5 +1,6 @@
 import numpy as np
 
+import external_sim.flarelive_session as flarelive_session
 from external_sim.main_process import P600
 
 
@@ -14,14 +15,16 @@ class PropellerTestStand(P600):
     Stage 1 (STAGE_1_DURATION sec): rotor 0 throttle ramps linearly 0 → 1.
     """
 
+    SCENE = flarelive_session.SCENE_P600_TEST_STAND
+
     STAGE_0_DURATION = 1.0    # seconds
     STAGE_1_DURATION = 10.0   # seconds
 
     def configure_sim_environment(self, wind_speed, wall_offset, init_position):
         super().configure_sim_environment(wind_speed, wall_offset, init_position)
-        wall = self.main_api.get_object('floor')
-        self.main_api.set_object_property_uint(wall, 'enabled', 1)
-        self.main_api.set_object_property_float(wall, 'position.x', init_position[0])  # so that stand does not fall outside of the wall (floor)
+        wall = self.main_api.find('floor')
+        self.main_api.set_property(wall, 'enabled', True)
+        self.main_api.set_property(wall, 'position.x', float(init_position[0]))  # so that stand does not fall outside of the wall (floor)
 
     def set_motor_throttles(self, speeds: np.ndarray) -> dict:
         t = self.i * self.dt

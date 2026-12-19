@@ -1,6 +1,4 @@
-import arcpy as ar  # external simulation API
 import numpy as np
-from pathlib import Path
 
 import simulation.interface
 import simulation.scenario
@@ -11,6 +9,7 @@ import drone.dynamics_state
 import drone.disturbance_model
 import drone.rotor
 import external_sim.cfd_wind_field_lookup.vtk_reader
+import external_sim.flarelive_session as flarelive_session  # external simulation API
 
 
 _NO_WALL_THRESHOLD = 50  # wall distances beyond this (m) are treated as free field
@@ -43,6 +42,8 @@ class SimpleMotorModel:
         return throttle
 
 class P600(simulation.scenario.Dynamics):
+    SCENE = flarelive_session.SCENE_P600_WALL_CONTACT   # .fll to open
+
     def __init__(
         self,
         drone_params: drone.parameters.Multicopter,
@@ -55,14 +56,14 @@ class P600(simulation.scenario.Dynamics):
         self.t_end = 10.0
         self.dt = dt
 
-        self.main_api = ar.Controller()
+        self.main_api = flarelive_session.FlareLiveSession(self.SCENE)
         self.configure_sim_environment(disturbance.u_free, disturbance.wind_field_model.wall_origin[0], init_state.get_position_in("inertial"))
         wall_distance = disturbance.wind_field_model.wall_origin[0]
         if abs(wall_distance) > _NO_WALL_THRESHOLD:
             print("Treating as no wall environment, using free stream wind velocity as background wind")
             self.background_wind_reader = external_sim.cfd_wind_field_lookup.vtk_reader.FreeStreamReader(disturbance.u_free)
         else:
-            self.background_wind_reader = external_sim.cfd_wind_field_lookup.vtk_reader.VtkReader(Path(r"C:\Users\jiexu\Downloads\Aerocae Robotics - Geng 2025\export"))
+            self.background_wind_reader = external_sim.cfd_wind_field_lookup.vtk_reader.VtkReader(flarelive_session.WIND_FIELD_VTK_DIR)
             self.background_wind_reader.load_mesh_by_wind_velocity(disturbance.u_free, wall_distance)
 
         self.rotors = drone.rotor.RotorSet(drone_params, propeller)
@@ -72,7 +73,7 @@ class P600(simulation.scenario.Dynamics):
             pose=np.eye(3),
             omega=np.zeros(3),
             v_dot=np.zeros(3),
-            rotors=self.rotors,
+            rotors=self.rotors,   
             omega_dot=np.zeros(3),
         )
         self.contact_force = simulation.interface.ExtendedWorldPerception(
@@ -83,68 +84,72 @@ class P600(simulation.scenario.Dynamics):
         self._log_data = {"throttle_level": None}
 
         self.main_api.start()
+        self.resolve_io_handles()   # handles go stale at start()
 
     def configure_sim_environment(self, wind_speed, wall_offset, init_position):
-        global_id = 0
-        self.main_api.set_object_property_uint(global_id, 'export.auto_export', 0) 
-
-        self.sensor = self.main_api.get_object('p600/core/info')
-
-        self.flow_sensor_getters = [
-            self.main_api.get_object('p600/flow_sensor_fl'),
-            self.main_api.get_object('p600/flow_sensor_bl'),
-            self.main_api.get_object('p600/flow_sensor_br'),
-            self.main_api.get_object('p600/flow_sensor_fr')]
-
-        self.motor_speed_setter_hub0_cw = self.main_api.get_object('p600/fl/motor_speed_control')
-        self.motor_speed_setter_hub1_ccw = self.main_api.get_object('p600/bl/motor_speed_control')
-        self.motor_speed_setter_hub2_cw = self.main_api.get_object('p600/br/motor_speed_control')
-        self.motor_speed_setter_hub3_ccw = self.main_api.get_object('p600/fr/motor_speed_control')
+        """Scene edits before the simulation starts (inside the session's temporary Experiment)."""
+        self.main_api.set_property(self.main_api.world(), 'export.auto_export', False)
 
         self.motor_model = SimpleMotorModel()
+
+        block_fluid = self.main_api.find_system(flarelive_session.FLUID_SYSTEM)
+        self.main_api.set_property(block_fluid, 'export.enabled', False)
+        print("wind_speed: ", wind_speed)
+        self.main_api.set_property(block_fluid, 'fluid.initial_velocity.x', float(wind_speed[0]))
+        self.main_api.set_property(block_fluid, 'fluid.initial_velocity.y', float(wind_speed[1]))
+        self.main_api.set_property(block_fluid, 'fluid.initial_velocity.z', float(wind_speed[2]))
+
+        drone_body = self.main_api.find('p600')
+        print("init position: ", init_position)
+        d_clipping_prevention = 0.1 # small distance to prevent clipping, init clipping may cause problems in contact force
+        self.main_api.set_property(drone_body, 'position.x', float(init_position[0]+d_clipping_prevention))
+        self.main_api.set_property(drone_body, 'position.y', float(init_position[1]))
+        self.main_api.set_property(drone_body, 'position.z', float(init_position[2]))
+
+        # wall = self.main_api.find('floor/tracker')
+        # self.main_api.set_property(wall, 'plane_origin.x', float(wall_offset))
+        wall = self.main_api.find('floor')
+        if abs(wall_offset) > _NO_WALL_THRESHOLD:
+            self.main_api.set_property(wall, 'enabled', False)
+        else:
+            self.main_api.set_property(wall, 'position.x', float(wall_offset))
+
+    def resolve_io_handles(self):
+        """Actuator and sensor handles of the running simulation (call after start())."""
+        self.sensor = self.main_api.find('p600/core/info')
+
+        self.flow_sensor_getters = [
+            self.main_api.find('p600/flow_sensor_fl'),
+            self.main_api.find('p600/flow_sensor_bl'),
+            self.main_api.find('p600/flow_sensor_br'),
+            self.main_api.find('p600/flow_sensor_fr')]
+
+        self.motor_speed_setter_hub0_cw = self.main_api.find('p600/fl/motor_speed_control')
+        self.motor_speed_setter_hub1_ccw = self.main_api.find('p600/bl/motor_speed_control')
+        self.motor_speed_setter_hub2_cw = self.main_api.find('p600/br/motor_speed_control')
+        self.motor_speed_setter_hub3_ccw = self.main_api.find('p600/fr/motor_speed_control')
+
         self.motor_throttle_setters = [
-            self.main_api.get_object('p600/fl/motor'),
-            self.main_api.get_object('p600/bl/motor'),
-            self.main_api.get_object('p600/br/motor'),
-            self.main_api.get_object('p600/fr/motor'),
+            self.main_api.find('p600/fl/motor'),
+            self.main_api.find('p600/bl/motor'),
+            self.main_api.find('p600/br/motor'),
+            self.main_api.find('p600/fr/motor'),
         ]
 
         self.rotor_force_getters = [
-            self.main_api.get_object('p600/fl/rotor_force'),
-            self.main_api.get_object('p600/bl/rotor_force'),
-            self.main_api.get_object('p600/br/rotor_force'),
-            self.main_api.get_object('p600/fr/rotor_force')]
+            self.main_api.find('p600/fl/rotor_force'),
+            self.main_api.find('p600/bl/rotor_force'),
+            self.main_api.find('p600/br/rotor_force'),
+            self.main_api.find('p600/fr/rotor_force')]
         
         self.rotor_speed_getters = [
-            self.main_api.get_object('p600/fl/rotor_speed_sensor'),
-            self.main_api.get_object('p600/bl/rotor_speed_sensor'),
-            self.main_api.get_object('p600/br/rotor_speed_sensor'),
-            self.main_api.get_object('p600/fr/rotor_speed_sensor')
+            self.main_api.find('p600/fl/rotor_speed_sensor'),
+            self.main_api.find('p600/bl/rotor_speed_sensor'),
+            self.main_api.find('p600/br/rotor_speed_sensor'),
+            self.main_api.find('p600/fr/rotor_speed_sensor')
         ]
 
-        self.end_effector_force_getters = self.main_api.get_object('p600/end_effector/force_sensor')
-        
-        block_fluid = self.main_api.get_system_by_name('Blocks Fluid')
-        self.main_api.set_object_property_uint(block_fluid, 'export.enabled', 0)
-        print("wind_speed: ", wind_speed)
-        self.main_api.set_object_property_float(block_fluid, 'fluid.initial_velocity.x', wind_speed[0])
-        self.main_api.set_object_property_float(block_fluid, 'fluid.initial_velocity.y', wind_speed[1])
-        self.main_api.set_object_property_float(block_fluid, 'fluid.initial_velocity.z', wind_speed[2])
-
-        drone_body = self.main_api.get_object('p600')
-        print("init position: ", init_position)
-        d_clipping_prevention = 0.1 # small distance to prevent clipping, init clipping may cause problems in contact force
-        self.main_api.set_object_property_float(drone_body, 'position.x', init_position[0]+d_clipping_prevention) 
-        self.main_api.set_object_property_float(drone_body, 'position.y', init_position[1])
-        self.main_api.set_object_property_float(drone_body, 'position.z', init_position[2])
-
-        # wall = self.main_api.get_object('floor/tracker')
-        # self.main_api.set_object_property_float(wall, 'plane_origin.x', wall_offset)
-        wall = self.main_api.get_object('floor')
-        if abs(wall_offset) > _NO_WALL_THRESHOLD:
-            self.main_api.set_object_property_uint(wall, 'enabled', 0)
-        else:
-            self.main_api.set_object_property_float(wall, 'position.x', wall_offset)
+        self.end_effector_force_getters = self.main_api.find('p600/end_effector/force_sensor')
 
     def _log(self, name: str, value) -> None:
         self._log_data[name] = value.copy() if hasattr(value, 'copy') else value
@@ -294,7 +299,7 @@ class P600(simulation.scenario.Dynamics):
         if reply.is_failed():
             raise RuntimeError('Simulation failed!')
         else:
-            # flow_field = self.main_api.export(self.i)    # vtk for paraview will be saved in the same path to art file
+            # flow_field = self.main_api.export(self.i)    # vtk for paraview, saved in the export folder
             self.i += 1 # todo: convert to time-based index and better in string format
             self.save_dynamics_state(reply.get_output_of(self.sensor), 
                                      self.get_wind_speed(reply), 
@@ -303,8 +308,7 @@ class P600(simulation.scenario.Dynamics):
             self.save_extended_world_perception(reply)            
 
     def shutdown(self):
-        self.main_api.clear()
-        self.main_api.close()
+        self.main_api.close()   # .fll unchanged
         print("Done.")
 
 

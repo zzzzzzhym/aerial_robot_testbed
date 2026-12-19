@@ -1,6 +1,4 @@
-import arcpy as ar  # external simulation API
 import numpy as np
-from pathlib import Path
 
 import simulation.interface
 import simulation.scenario
@@ -11,12 +9,15 @@ import drone.disturbance_model
 import drone.rotor
 
 import external_sim.cfd_wind_field_lookup.vtk_reader as vtk_reader
+import external_sim.flarelive_session as flarelive_session  # external simulation API
 
 class WindFieldCollector(simulation.scenario.Dynamics):
     """
-    Use the same config (art) as the drone task. 
+    Use the same config (p600_wall_contact.fll) as the drone task.
     But disable the drone and just take data from the background wind field.
     Everything setter / reader under drone dir should be removed. 
+    The fluid field is exported into the wind-field library read by VtkReader:
+    flarelive_session.WIND_FIELD_VTK_DIR / <wind folder> / <timestamp> / fluid_blocks / fluid_<n>.vtk
     """
     def __init__(
         self,
@@ -30,30 +31,34 @@ class WindFieldCollector(simulation.scenario.Dynamics):
         self.t_end = 10.0
         self.dt = dt
 
-        self.main_api = ar.Controller()
+        self.main_api = flarelive_session.FlareLiveSession(flarelive_session.SCENE_P600_WALL_CONTACT)
 
         wind_speed = disturbance.u_free
         print("wind_speed: ", wind_speed)
 
         wall_distance = disturbance.wind_field_model.wall_origin[0]
         wind_folder = vtk_reader.get_wind_velocity_folder_name(wind_speed, wall_distance)
-        global_id = 0  # ID=0 corresponds to 'Global'
-        self.main_api.set_object_property_string(global_id, 'export.folder_name', str(Path("export") / wind_folder)) 
-        self.main_api.set_object_property_uint(global_id, 'export.auto_export', 1) 
-        self.main_api.set_object_property_float(global_id, 'export.auto_export_target_fps', 1) 
-        self.main_api.set_object_property_float(global_id, 'export.auto_export_start_time', 3) 
+        global_settings = self.main_api.world()  # 'Global' settings
+        self.main_api.set_property(global_settings, 'export.folder_name', str(flarelive_session.WIND_FIELD_VTK_DIR / wind_folder))
+        self.main_api.set_property(global_settings, 'export.auto_export', True)
+        self.main_api.set_property(global_settings, 'export.auto_export_target_fps', 1.0)
+        self.main_api.set_property(global_settings, 'export.auto_export_start_time', 3.0)
 
 
-        drone_body = self.main_api.get_object('p600')
-        self.main_api.set_object_property_uint(drone_body, 'enabled', 0)    # disable the drone body for a clean wind field
+        drone_body = self.main_api.find('p600')
+        self.main_api.set_property(drone_body, 'enabled', False)    # disable the drone body for a clean wind field
 
-        block_fluid = self.main_api.get_system_by_name('Blocks Fluid')
-        self.main_api.set_object_property_float(block_fluid, 'fluid.initial_velocity.x', wind_speed[0])
-        self.main_api.set_object_property_float(block_fluid, 'fluid.initial_velocity.y', wind_speed[1])
-        self.main_api.set_object_property_float(block_fluid, 'fluid.initial_velocity.z', wind_speed[2])
+        block_fluid = self.main_api.find_system(flarelive_session.FLUID_SYSTEM)
+        self.main_api.set_property(block_fluid, 'export.enabled', True)    # off in the scene
+        self.main_api.set_property(block_fluid, 'fluid.initial_velocity.x', float(wind_speed[0]))
+        self.main_api.set_property(block_fluid, 'fluid.initial_velocity.y', float(wind_speed[1]))
+        self.main_api.set_property(block_fluid, 'fluid.initial_velocity.z', float(wind_speed[2]))
 
-        wall = self.main_api.get_object('floor/tracker')
-        self.main_api.set_object_property_float(wall, 'plane_origin.x', disturbance.wind_field_model.wall_origin[0])
+        # the tracker is disabled in the scene, so plane_origin.x does not move the wall
+        # wall = self.main_api.find('floor/tracker')
+        # self.main_api.set_property(wall, 'plane_origin.x', float(disturbance.wind_field_model.wall_origin[0]))
+        wall = self.main_api.find('floor')
+        self.main_api.set_property(wall, 'position.x', float(wall_distance))   # same wall placement as main_process.P600
 
         self.rotors = drone.rotor.RotorSet(drone_params, propeller)
         self.state = simulation.interface.DynamicsOutput(
@@ -94,10 +99,9 @@ class WindFieldCollector(simulation.scenario.Dynamics):
         if reply.is_failed():
             raise RuntimeError('Simulation failed!')
         else:
-            # flow_field = self.main_api.export(self.i)    # vtk for paraview will be saved in the same path to art file
+            # flow_field = self.main_api.export(self.i)    # vtk for paraview, saved in export.folder_name
             self.i += 1 # todo: convert to time-based index and better in string format
 
     def shutdown(self):
-        self.main_api.clear()
-        self.main_api.close()
+        self.main_api.close()   # .fll unchanged
         print("Done.")
