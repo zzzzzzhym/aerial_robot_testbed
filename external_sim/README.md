@@ -1,6 +1,6 @@
 # external_sim: CFD-based hybrid simulator
 
-This module plugs an external, CFD-based flight simulator into the repository's simulation loop. It is the hybrid simulation system of Wang et al. [1], driven through its Python API (`arcpy`, scenes in `cfd_sim_app_config/*.art`).
+This module plugs an external, CFD-based flight simulator into the repository's simulation loop. It is the hybrid simulation system of Wang et al. [1], released as Flare Live 3.0 and driven through its Workspace RPC Python client (`flarelive_client`, wrapped in `flarelive_session.py`; scenes in `cfd_sim_app_config/*.fll`).
 
 The in-house simulator ([simulation](../simulation/README.md)) models the rotors with BEMT and the wind with potential flow. The external simulator takes a different route:
 
@@ -10,7 +10,9 @@ The in-house simulator ([simulation](../simulation/README.md)) models the rotors
 
 Because it shares neither the BEMT model nor the potential-flow wind with the in-house simulator, it serves as an independent test. A controller or disturbance model that works in both is not exploiting one model's simplifications.
 
-## How it connects (`main_process.py`)
+## How it connects (`flarelive_session.py`, `main_process.py`)
+
+`flarelive_session.FlareLiveSession` is the only place that talks to the simulator. On first use it starts a headless Flare Live instance owned by the Python process (`flare-live-cli serve`, stopped when the process exits) and reuses it for every later trial. Each trial opens its scene, edits it inside a temporary Experiment (wind, positions, wall, export settings), initializes, steps through `exchange_simulation_io` (apply inputs, advance to `t + dt`, read outputs), and on `shutdown()` clears the simulation and ends the Experiment, so the scene and the next trial are unaffected. Object handles are re-resolved after the simulation starts.
 
 `P600` implements the same `simulation.scenario.Dynamics` interface as the in-house dynamics, so the scenario, controller and logger are unchanged. Each step it:
 
@@ -18,19 +20,34 @@ Because it shares neither the BEMT model nor the potential-flow wind with the in
 2. Reads back the rigid-body state (including $\dot v$ and $\dot\Omega$), the per-rotor forces and speeds, the flow sensors on each rotor, and the end-effector contact force.
 3. Fills the same `DynamicsOutput` the controller expects. The background wind at each rotor comes from a lookup in the CFD wind-field library (`cfd_wind_field_lookup/vtk_reader.py`), or from the free stream when there is no wall.
 
-Two more dynamics use the same interface:
+Two more dynamics use the same interface. Each one is a backend of `simulation/scenario_factory.py`, selected by name with `Manager().set_up(dynamics=...)` (`"in_house"` is the in-house simulator):
 
-| Dynamics | Purpose |
-|---|---|
-| `PropellerTestStand` (`propeller_test_stand.py`) | single-rotor throttle sweep; produces the data for the BEMT parameter fit ([bemt_traditional_fit](../learning/bemt_traditional_fit/README.md)) |
-| `WindFieldCollector` (`wind_field_collector.py`) | records the background wind field (no vehicle) as VTK exports, batch-run by `simulation/wind_field_batch_generation.ipynb` |
+| `dynamics=` | Dynamics | Scene | Purpose |
+|---|---|---|---|
+| `"cfd_wall_contact"` | `P600` (`main_process.py`) | `p600_wall_contact.fll` | P600 flights near the wall |
+| `"cfd_propeller_test_stand"` | `PropellerTestStand` (`propeller_test_stand.py`) | `p600_test_stand.fll` | single-rotor throttle sweep; produces the data for the BEMT parameter fit ([bemt_traditional_fit](../learning/bemt_traditional_fit/README.md)) |
+| `"cfd_wind_field_collector"` | `WindFieldCollector` (`wind_field_collector.py`) | `p600_wall_contact.fll`, drone disabled, wall moved with `floor.position.x` (as in flights) | records the background wind field (no vehicle) as VTK exports into the wind-field library, batch-run by `simulation/wind_field_batch_generation.ipynb` |
 
 ## Results
 
 The tracking comparison in the [root README](../README.md), the estimator replay in [drone](../drone/README.md), and the training sets `data/training/*cfd*` all come from this simulator.
 
-## Requirements and user guides
-- The simulator application must be installed and running with the matching `.art` scene. The wind-field library path in `main_process.py` is machine-specific.
+## Setup (Linux / WSL)
+1. Place the Flare Live AppImage at `~/apps/cfd_sim/flare-live-3.0.0-beta.1-x86_64.AppImage` (`chmod +x`). On Ubuntu it needs `sudo apt install libopengl0`.
+2. Activate the licence once per OS user: `<AppImage> --cli activate --key-prompt` (or `--cli login` for browser sign-in). Check with `<AppImage> --cli --json account`.
+3. Install the Python client shipped inside the AppImage (it is not on PyPI): mount the image with `<AppImage> --appimage-mount` and `pip install <mount>/usr/bin/python/flarelive_client-*.whl`.
+4. Put the wind-field library at `~/apps/cfd_sim/wind_field_vtk/<case>/<timestamp>/fluid_blocks/fluid_<n>.vtk`.
+
+Machine-specific locations are constants at the top of `flarelive_session.py` (no environment variables): `APPIMAGE` (the executable), `WORK_DIR` (simulator working directory, `~/apps/cfd_sim/workdir`), `WIND_FIELD_VTK_DIR` (wind-field library, `~/apps/cfd_sim/wind_field_vtk`) and `ATTACH_INSTANCE_ID` (use an already running instance, for example a GUI you are watching, instead of starting a headless one).
+
+The unit tests mock the simulator. A live test flies the P600 for a few ticks in the real simulator (run it on its own, it starts a headless instance):
+```bash
+FLARELIVE_LIVE_TEST=1 python -m unittest external_sim.test.flarelive_session_test.TestLiveP600
+```
+
+`aerocae_box_fall.py` is a standalone legacy example that still uses the old Message-control API (`arcpy`, needs `--simulation-io`).
+
+## User guides
 - `cfd_wind_field_lookup/vtk_reader_user_guide.ipynb`: load and plot an exported wind field.
 - `mujoco_user_guideline.ipynb`: a separate MuJoCo rigid-body example (`mujoco_world.py`).
 

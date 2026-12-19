@@ -7,6 +7,21 @@ import drone.disturbance_model
 import drone.parameters
 import drone.sensor
 import scenario
+import importlib
+
+
+# Manager.set_up(dynamics=name): name -> (module, class), imported only when chosen.
+DYNAMICS_BACKENDS = {
+    # in-house: BEMT rotors, potential-flow wall wind
+    "in_house": ("drone.dynamics", "DroneDynamics"),
+    # CFD: P600 near the wall
+    "cfd_wall_contact": ("external_sim.main_process", "P600"),
+    # CFD: single-rotor throttle sweep
+    "cfd_propeller_test_stand": ("external_sim.propeller_test_stand", "PropellerTestStand"),
+    # CFD: drone off, export the wind-field VTK
+    "cfd_wind_field_collector": ("external_sim.wind_field_collector", "WindFieldCollector"),
+}
+DEFAULT_DYNAMICS = "cfd_wall_contact"
 
 
 class Factory:
@@ -15,7 +30,8 @@ class Factory:
                       drone_params: drone.parameters.Multicopter, 
                       propeller_params: drone.propeller.Propeller, 
                       disturbance_model: drone.disturbance_model.DisturbanceForce,
-                      dt_dynamics: float) -> scenario.Scenario:
+                      dt_dynamics: float,
+                      dynamics: str = DEFAULT_DYNAMICS) -> scenario.Scenario:
         product = scenario.Scenario()
         trajectory.set_init_state()
         init_state = drone.dynamics_state.State(
@@ -29,7 +45,8 @@ class Factory:
             propeller_params, 
             disturbance_model, 
             init_state, 
-            dt_dynamics)
+            dt_dynamics,
+            dynamics)
         product.controller = Factory.make_controller_assembly(drone_params)
         product.trajectory = trajectory
         product.sensor = drone.sensor.Sensor()  # can pass from input to customize different sensor model in the future
@@ -40,37 +57,19 @@ class Factory:
                                propeller_params: drone.propeller.Propeller, 
                                disturbance_model: drone.disturbance_model.DisturbanceForce, 
                                init_state: drone.dynamics_state.State, 
-                               dt_dynamics: float) -> drone.dynamics.DroneDynamics:
-        # assembly = drone.dynamics.DroneDynamics(
-        #     drone_params,
-        #     propeller_params,
-        #     disturbance_model,
-        #     init_state,
-        #     dt_dynamics)
-
-        import external_sim.main_process
-        assembly = external_sim.main_process.P600(
-            drone_params,
-            propeller_params,
-            disturbance_model,
-            init_state,
+                               dt_dynamics: float,
+                               dynamics: str = DEFAULT_DYNAMICS) -> drone.dynamics.DroneDynamics:
+        """Build the dynamics backend named `dynamics` (a key of DYNAMICS_BACKENDS)."""
+        if dynamics not in DYNAMICS_BACKENDS:
+            raise ValueError(f"unknown dynamics {dynamics!r}; choose one of {sorted(DYNAMICS_BACKENDS)}")
+        module_name, class_name = DYNAMICS_BACKENDS[dynamics]
+        dynamics_class = getattr(importlib.import_module(module_name), class_name)
+        assembly = dynamics_class(
+            drone_params, 
+            propeller_params, 
+            disturbance_model, 
+            init_state, 
             dt_dynamics)
-
-        # import external_sim.propeller_test_stand
-        # assembly = external_sim.propeller_test_stand.PropellerTestStand(
-        #     drone_params,
-        #     propeller_params,
-        #     disturbance_model,
-        #     init_state,
-        #     dt_dynamics)
-
-        # import external_sim.wind_field_collector
-        # assembly = external_sim.wind_field_collector.WindFieldCollector(
-        #     drone_params,
-        #     propeller_params,
-        #     disturbance_model,
-        #     init_state,
-        #     dt_dynamics)
         return assembly
     
     @staticmethod

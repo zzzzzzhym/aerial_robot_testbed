@@ -5,16 +5,27 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 
 
+_inserted_stubs = []
+
+
 def _stub_module(name, **attrs):
     mod = types.ModuleType(name)
     for k, v in attrs.items():
         setattr(mod, k, v)
-    sys.modules.setdefault(name, mod)
+    if name not in sys.modules:
+        sys.modules[name] = mod
+        _inserted_stubs.append(name)
     return mod
 
 
 # Stub all external dependencies before importing main_process
-_stub_module("arcpy", Controller=MagicMock)
+_flarelive_session = types.ModuleType("external_sim.flarelive_session")
+_flarelive_session.FlareLiveSession = MagicMock
+_flarelive_session.SCENE_P600_WALL_CONTACT = "p600_wall_contact.fll"
+_flarelive_session.FLUID_SYSTEM = "simexp.blocks_fluid.solver"
+_flarelive_session.WIND_FIELD_VTK_DIR = "wind_field_vtk"
+_real_flarelive_session = sys.modules.get("external_sim.flarelive_session")
+sys.modules["external_sim.flarelive_session"] = _flarelive_session   # no simulator in unit tests
 _sim_iface = _stub_module("simulation.interface",
                            DynamicsOutput=MagicMock,
                            ExtendedWorldPerception=MagicMock,
@@ -34,6 +45,15 @@ _stub_module("external_sim.cfd_wind_field_lookup.vtk_reader")
 _stub_module("external_sim.cfd_wind_field_lookup")
 
 import external_sim.main_process as _mp  # noqa: E402
+
+# later imports get the real modules
+del sys.modules["external_sim.main_process"]
+for _name in _inserted_stubs:
+    del sys.modules[_name]
+if _real_flarelive_session is not None:
+    sys.modules["external_sim.flarelive_session"] = _real_flarelive_session
+else:
+    del sys.modules["external_sim.flarelive_session"]
 
 # Unbound references to the methods under test — works regardless of how P600 was resolved
 _get_rotor_forces_body_frame = _mp.P600.get_rotor_forces_body_frame
@@ -106,6 +126,60 @@ class TestSaveDynamicsStateRotorForce(unittest.TestCase):
             np.testing.assert_array_equal(
                 rotor.set_force_from_body_frame.call_args.args[0], f_body
             )
+
+
+class TestSceneConfigurationAndHandles(unittest.TestCase):
+    """Scene edits happen before start(); actuator/sensor handles are resolved after it."""
+
+    def _p600_with_api(self):
+        p600 = _mp.P600.__new__(_mp.P600)   # skip __init__ (connects)
+        p600.main_api = MagicMock()
+        p600.main_api.find.side_effect = lambda path: f"handle:{path}"
+        p600.main_api.find_system.side_effect = lambda name: f"system:{name}"
+        p600.main_api.world.return_value = "world"
+        return p600
+
+    def _set_calls(self, api):
+        return [(c.args[0], c.args[1], c.args[2]) for c in api.set_property.call_args_list]
+
+    def test_configure_sets_wind_position_and_wall(self):
+        p600 = self._p600_with_api()
+        p600.configure_sim_environment(np.array([-3.0, 0.0, 5.0]), -0.5, np.array([1.0, 2.0, 3.0]))
+        calls = self._set_calls(p600.main_api)
+        fluid = "system:simexp.blocks_fluid.solver"
+        self.assertIn(("world", "export.auto_export", False), calls)
+        self.assertIn((fluid, "export.enabled", False), calls)
+        self.assertIn((fluid, "fluid.initial_velocity.x", -3.0), calls)
+        self.assertIn((fluid, "fluid.initial_velocity.z", 5.0), calls)
+        self.assertIn(("handle:p600", "position.x", 1.1), [(o, p, round(v, 9) if isinstance(v, float) else v)
+                                                           for o, p, v in calls])
+        self.assertIn(("handle:floor", "position.x", -0.5), calls)
+        self.assertNotIn(("handle:floor", "enabled", False), calls)
+        for _, _, value in calls:   # RPC needs plain Python types
+            self.assertIn(type(value), (bool, float))
+
+    def test_configure_disables_far_wall(self):
+        p600 = self._p600_with_api()
+        p600.configure_sim_environment(np.zeros(3), -100.0, np.zeros(3))
+        self.assertIn(("handle:floor", "enabled", False), self._set_calls(p600.main_api))
+
+    def test_configure_does_not_resolve_io_handles(self):
+        p600 = self._p600_with_api()
+        p600.configure_sim_environment(np.zeros(3), -100.0, np.zeros(3))
+        self.assertFalse(hasattr(p600, "motor_throttle_setters"))
+
+    def test_resolve_io_handles_uses_scene_paths(self):
+        p600 = self._p600_with_api()
+        p600.resolve_io_handles()
+        self.assertEqual(p600.sensor, "handle:p600/core/info")
+        self.assertEqual(p600.motor_throttle_setters,
+                         [f"handle:p600/{r}/motor" for r in ("fl", "bl", "br", "fr")])
+        self.assertEqual(p600.end_effector_force_getters, "handle:p600/end_effector/force_sensor")
+
+    def test_shutdown_closes_session(self):
+        p600 = self._p600_with_api()
+        p600.shutdown()
+        p600.main_api.close.assert_called_once()
 
 
 if __name__ == "__main__":
