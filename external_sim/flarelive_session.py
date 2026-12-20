@@ -179,7 +179,13 @@ class FlareLiveSession:
             self.client.close()     # the instance did not answer (killed if ours): nothing left to clear
             return
         try:
-            self.ws.clear_simulation(ignore_if_cleared=True)
+            try:
+                self.ws.clear_simulation(ignore_if_cleared=True)
+            except flarelive_client.StaleHandleError:
+                # after "Runtime simulation stopped" the World generation changed: adopt it and clear again, so the
+                # Experiment still ends (otherwise the next run on this instance is refused)
+                self.ws.refresh()
+                self.ws.clear_simulation(ignore_if_cleared=True)
             if self.ws.state.has_experiment:
                 self.ws.end_experiment()
         finally:

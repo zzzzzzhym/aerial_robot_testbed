@@ -282,6 +282,8 @@ class P600(simulation.scenario.Dynamics):
         return self.contact_force
 
     def step(self, t, command: simulation.interface.ControllerOutput) -> simulation.interface.DynamicsOutput:
+        # disabled: no motor filtering here. The rotor lag comes from the scene's simple_motor (time_constant 0.03 s):
+        # per 0.01 s step w_act[k] = 0.72 w_act[k-1] + 0.28 w_des[k] (e^(-0.01/0.03) = 0.72; CFD logs fit 0.7 / 0.3)
         if False:
             filtered_motor_speed = self.filter_motor_speed(command.rotation_speed)
             world_intput = self.set_motor_speed(filtered_motor_speed)
