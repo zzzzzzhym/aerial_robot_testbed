@@ -130,6 +130,7 @@ class TestDisturbanceTorqueColumns(unittest.TestCase):
         Rz = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1]])
         controller = DroneController.__new__(DroneController)
         controller.params = drone_params
+        controller.is_measuring_applied_wrench = False   # the label uses the commanded torque of the last step
         controller.f = np.zeros(3)
         k = 2
         controller.torque = spp._vector_column(df, "torque_ctrl_input")[k - 1]     # previous step's torque

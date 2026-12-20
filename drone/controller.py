@@ -39,17 +39,15 @@ class DroneController(simulation.scenario.Controller):
         sequence_disturbance_model_name = "wind_free_space_training_cfd_our_proposal_gru"
         # sequence_disturbance_model_name = "wind_free_space_training_cfd_our_proposal_gru_force_torque"  # force + torque labels
         # disturbance torque: v1 = the model above trained with force + torque labels (one shared phi);
-        # v2 = a separate torque model, named here (None: torque from the model above). v2 torque inputs
-        # contain every term of the sensed torque, so it mostly reconstructs the measurement (see
-        # claude/neural_fly/WORKLOG.md).
+        # v2 = a separate torque model, named here (None: torque from the model above), with the same inputs as the
+        # force phi (the old v2 models took omega_dot and the control torque, every term of the measured torque, and
+        # only reconstructed the measurement -- see claude/neural_fly/WORKLOG.md; removed).
         daiml_torque_model_name = None
-        # daiml_torque_model_name = "wind_free_space_training_cfd_daiml_torque"  # v2, with the force-only phi
         # WIBA (Wind-magnitude-Invariant Bilinear Adaptation): v1 (default) = one shared WIBANet basis for
         # force + torque; v2 = force-only basis + separate torque basis
         wiba_disturbance_model_name = "wind_free_space_our_proposal_wiba_shared"
         wiba_torque_model_name = None
         # wiba_disturbance_model_name = "wind_free_space_our_proposal_wiba_force"  # v2 force basis
-        # wiba_torque_model_name = "wind_free_space_our_proposal_wiba_torque"      # v2 torque basis
         # propeller_lookup_table_name = "apc_8x6_with_trail"
         # propeller_lookup_table_name = "apc_8x6_fitted_in_noise_and_vibration"
         # propeller_lookup_table_name = "p600"
@@ -61,6 +59,10 @@ class DroneController(simulation.scenario.Controller):
         # False -> the torque compensation is 0, but every estimator (incl. its torque) still runs and logs.
         self.is_compensating_torque_disturbance = True
         self.is_using_inflow_model = True
+        # measured disturbance = rigid-body wrench minus the rotor wrench. True: the wrench the rotors APPLY (rotor
+        # table at the sensed rotor speeds and local wind); False: the wrench COMMANDED at the last step, which also
+        # counts rotor lag and saturation (commands the rotors cannot follow) as disturbance.
+        self.is_measuring_applied_wrench = True
         print("DroneController: using inflow model: ", self.is_using_inflow_model)
         print("DroneController: closed-loop disturbance estimator: ", self.disturbance_estimator_choice.name)
 
@@ -87,13 +89,13 @@ class DroneController(simulation.scenario.Controller):
         self.force_motor_desired = np.array([0.0, 0.0, 0.0, 0.0])   # motor thrust in body frame, positive in z direction of body frame
         self.force_motor_available = np.array([0.0, 0.0, 0.0, 0.0])
         self.rotation_speed = np.array([0.0, 0.0, 0.0, 0.0])
-        self.disturbance_estimator = disturbance_estimator.DisturbanceEstimator(disturbance_model_name, 0.01, daiml_torque_model_name)
+        self.disturbance_estimator = disturbance_estimator.DaimlDisturbanceEstimator(disturbance_model_name, 0.01, daiml_torque_model_name)
         self.f_disturb = np.array([0.0, 0.0, 0.0])
         self.torque_disturb = np.array([0.0, 0.0, 0.0])        
         self.baseline_disturbance_estimator = disturbance_estimator.BaselineDisturbanceEstimator(0.01)
         self.f_disturb_base = np.array([0.0, 0.0, 0.0])
         self.torque_disturb_base = np.array([0.0, 0.0, 0.0])
-        self.bemt_disturbance_estimator = disturbance_estimator.BemtFittedDisturbanceEstimatorV1(bemt_disturbance_model_name, 0.01)
+        self.bemt_disturbance_estimator = disturbance_estimator.SimpleNetDisturbanceEstimator(bemt_disturbance_model_name, 0.01)
         self.f_disturb_bemt = np.array([0.0, 0.0, 0.0])
         self.torque_disturb_bemt = np.array([0.0, 0.0, 0.0])
         self.sequence_disturbance_estimator = disturbance_estimator.SequenceNetDisturbanceEstimator(sequence_disturbance_model_name, 0.01)
@@ -205,7 +207,7 @@ class DroneController(simulation.scenario.Controller):
                       sensor_data.rotors.rotors[1].rotation_speed,
                       sensor_data.rotors.rotors[2].rotation_speed,
                       sensor_data.rotors.rotors[3].rotation_speed]),
-            self.get_sensed_disturbance(sensor_data),
+            sensed_disturbance,
             tracking_error,
             sensor_data.omega_dot,
         )
@@ -215,7 +217,7 @@ class DroneController(simulation.scenario.Controller):
         self._log("torque_disturb_est", self.torque_disturb)
 
         self.baseline_disturbance_estimator.step_disturbance(
-            self.get_sensed_disturbance(sensor_data),
+            sensed_disturbance,
             tracking_error
         )
         self.f_disturb_base = self.baseline_disturbance_estimator.get_disturbance_force()
@@ -239,7 +241,7 @@ class DroneController(simulation.scenario.Controller):
                       sensor_data.rotors.rotors[1].rotation_speed,
                       sensor_data.rotors.rotors[2].rotation_speed,
                       sensor_data.rotors.rotors[3].rotation_speed]),
-            self.get_sensed_disturbance(sensor_data),
+            sensed_disturbance,
             tracking_error,
             predicted_force,
             predicted_torque
@@ -267,7 +269,7 @@ class DroneController(simulation.scenario.Controller):
                 "rotor_2_rotation_spd":       sensor_data.rotors.rotors[2].rotation_speed,
                 "rotor_3_rotation_spd":       sensor_data.rotors.rotors[3].rotation_speed,
             },
-            self.get_sensed_disturbance(sensor_data),
+            sensed_disturbance,
             tracking_error
         )
         self.f_disturb_seq = self.sequence_disturbance_estimator.get_disturbance_force()
@@ -275,10 +277,9 @@ class DroneController(simulation.scenario.Controller):
         self._log("f_disturb_est_seq", self.f_disturb_seq)
         self._log("torque_disturb_est_seq", self.torque_disturb_seq)
 
-        # WIBA: basis from a window of magnitude-free features (learning.wiba_model.basis_frame_from_fields),
-        # plus the torque basis' extra fields; force and torque coefficients by online RLS
-        wiba_fields = {"q": sensor_data.q, "v": sensor_data.v, "sensed_omega": sensor_data.omega,
-                       "omega_dot_body": sensor_data.omega_dot, "torque_ctrl_input_prev": self.torque}
+        # WIBA: basis from a window of magnitude-free features (learning.wiba_model.basis_frame_from_fields);
+        # coefficients by the estimator's law (default: DAIML's observer)
+        wiba_fields = {"q": sensor_data.q, "v": sensor_data.v, "sensed_omega": sensor_data.omega}
         for i, rotor in enumerate(sensor_data.rotors.rotors):
             wiba_fields[f"rotor_{i}_rotation_spd"] = rotor.rotation_speed
             wiba_fields[f"rotor_{i}_sensed_wind_velocity"] = rotor.sensed_wind_velocity
@@ -328,10 +329,33 @@ class DroneController(simulation.scenario.Controller):
         
         return f_propeller, t_propeller
 
+    def get_applied_wrench(self, sensor_data: simulation.interface.SensorData) -> tuple[np.ndarray, np.ndarray]:
+        """Body thrust [0, 0, f_z] and torque that the rotors apply at their sensed speeds: the rotor table at each
+        rotor's local wind (the table step_motor_output inverts), thrust = body-z component of each rotor force.
+        Without the inflow model the controller's rotor model is the same table at zero relative wind (the one
+        step_motor_output inverts then), so the inflow effect is measured as part of the disturbance."""
+        thrust = np.zeros(len(sensor_data.rotors.rotors))
+        for i, rotor in enumerate(sensor_data.rotors.rotors):
+            force, _ = self.propeller_force_table.get_rotor_forces(
+                rotor.local_wind_velocity if self.is_using_inflow_model else np.zeros(3),
+                rotor.velocity_inertial_frame if self.is_using_inflow_model else np.zeros(3),
+                rotor.pose,
+                rotor.rotation_speed,
+                rotor.is_ccw_blade
+            )
+            thrust[i] = (rotor.pose.T @ force)[2]
+        wrench = self.params.m_thrust_to_wrench @ thrust
+        return np.array([0.0, 0.0, wrench[0]]), wrench[1:]
+
     def get_sensed_disturbance(self, sensor_data: simulation.interface.SensorData):
-        """Disturbance force in body frame"""
+        """Disturbance force and torque in body frame: rigid-body wrench minus the rotor wrench, applied
+        (is_measuring_applied_wrench) or commanded at the last step"""
+        if self.is_measuring_applied_wrench:
+            f_rotor, torque_rotor = self.get_applied_wrench(sensor_data)
+        else:
+            f_rotor, torque_rotor = self.f, self.torque
         f_disturb = (
-            -self.f
+            -f_rotor
             + sensor_data.pose.T @ (
             sensor_data.v_dot * self.params.m
             - self.params.m * params.Environment.g * np.array([0.0, 0.0, -1.0])
@@ -341,7 +365,7 @@ class DroneController(simulation.scenario.Controller):
         tq_disturbance = (
             self.params.inertia @ sensor_data.omega_dot
             + utils.get_hat_map(sensor_data.omega) @ self.params.inertia @ sensor_data.omega
-            - self.torque
+            - torque_rotor
         )
     
         return np.hstack((f_disturb, tq_disturbance))

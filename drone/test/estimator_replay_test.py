@@ -56,9 +56,11 @@ class TestReplay(unittest.TestCase):
 
     def test_field_values_match_controller_names(self):
         fields = er.field_values(synthetic_log(n=5), 2)
-        for name in ["q", "v", "sensed_omega", spp.OMEGA_DOT_BODY, spp.TORQUE_CTRL_PREV,
+        for name in ["q", "v", "sensed_omega",
                      "rotor_0_rotation_spd", "rotor_3_local_wind_velocity", "rotor_1_sensed_wind_velocity"]:
             self.assertIn(name, fields)
+        for name in [spp.OMEGA_DOT_BODY, spp.TORQUE_CTRL_PREV]:     # torque label terms: never basis inputs
+            self.assertNotIn(name, fields)
         self.assertEqual(np.ndim(fields["rotor_0_rotation_spd"]), 0)   # scalar, as the controller passes
 
     def test_replay_all_and_plots(self):

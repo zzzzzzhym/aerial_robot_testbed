@@ -165,7 +165,7 @@ class TestTorqueDisturbanceCompensation(unittest.TestCase):
         np.testing.assert_array_equal(controller.disturbance_estimator.step_disturbance.call_args.args[-1],
                                       sensor_data.omega_dot)
 
-    def test_wiba_gets_basis_and_torque_fields(self):
+    def test_wiba_gets_basis_fields_but_no_torque_label_terms(self):
         controller, sensor_data = self.make_controller_with_mock_estimators()
         controller.wiba_disturbance_estimator.get_disturbance_torque.return_value = np.array([0.4, 0.5, 0.6])
         controller.step_disturbance_estimator(sensor_data)
@@ -173,9 +173,98 @@ class TestTorqueDisturbanceCompensation(unittest.TestCase):
         np.testing.assert_array_equal(measured, [1.0, 2.0, 3.0, 0.1, 0.2, 0.3])
         self.assertEqual(fields["rotor_3_rotation_spd"], 103.0)
         self.assertIs(fields["rotor_0_velocity"], sensor_data.rotors.rotors[0].velocity_inertial_frame)
-        np.testing.assert_array_equal(fields["omega_dot_body"], sensor_data.omega_dot)
-        np.testing.assert_array_equal(fields["torque_ctrl_input_prev"], [0.7, 0.8, 0.9])
+        # omega_dot and the control torque are terms of the measured torque: never basis inputs
+        self.assertNotIn("omega_dot_body", fields)
+        self.assertNotIn("torque_ctrl_input_prev", fields)
         np.testing.assert_array_equal(controller.torque_disturb_wiba, [0.4, 0.5, 0.6])
+
+
+class TestSensedDisturbanceAppliedWrench(unittest.TestCase):
+    """Measured disturbance with the applied rotor wrench (rotor table at the sensed rotor speeds)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import inflow_model.propeller_lookup_table as propeller_lookup_table
+        cls.table = propeller_lookup_table.PropellerLookupTable.Reader("p600_single_rotor_after_bemt_fit")
+
+    def make(self, measure_applied=True):
+        controller = DroneController.__new__(DroneController)
+        controller.params = params.P600()
+        controller.propeller_force_table = self.table
+        controller.is_measuring_applied_wrench = measure_applied
+        controller.is_using_inflow_model = True
+        return controller
+
+    def sensor_data(self, controller, rotor_thrust, wind=np.array([-5.0, 0.0, 1.0])):
+        """Hover-like state; rotor speeds set so the table gives rotor_thrust at the local wind."""
+        sensor_data = DummySensorData()
+        sensor_data.v_dot = np.array([0.3, -0.2, 0.1])
+        sensor_data.omega = np.array([0.2, -0.1, 0.05])
+        sensor_data.omega_dot = np.array([1.0, -2.0, 0.5])
+        rotors = []
+        for thrust, ccw in zip(rotor_thrust, controller.params.is_ccw_blade):
+            speed = self.table.get_rotation_speed(wind, np.zeros(3), np.eye(3), 400.0, thrust) if thrust > 0 else 0.0
+            rotors.append(MagicMock(local_wind_velocity=wind, velocity_inertial_frame=np.zeros(3), pose=np.eye(3),
+                                    rotation_speed=speed, is_ccw_blade=ccw))
+        sensor_data.rotors = MagicMock()
+        sensor_data.rotors.rotors = rotors
+        return sensor_data
+
+    def test_applied_equals_commanded_when_rotors_follow(self):
+        controller = self.make()
+        thrust = np.array([7.0, 8.0, 7.5, 6.5])
+        wrench = controller.params.m_thrust_to_wrench @ thrust
+        controller.f, controller.torque = np.array([0.0, 0.0, wrench[0]]), wrench[1:]
+        sensor_data = self.sensor_data(controller, thrust)
+        f_applied, torque_applied = controller.get_applied_wrench(sensor_data)
+        np.testing.assert_allclose(f_applied, controller.f, atol=0.05)
+        np.testing.assert_allclose(torque_applied, controller.torque, atol=0.01)
+        applied = controller.get_sensed_disturbance(sensor_data)
+        controller.is_measuring_applied_wrench = False
+        np.testing.assert_allclose(applied, controller.get_sensed_disturbance(sensor_data), atol=0.05)
+
+    def test_commanded_flag_keeps_the_original_formula(self):
+        controller = self.make(measure_applied=False)
+        controller.f, controller.torque = np.array([0.0, 0.0, 25.0]), np.array([0.1, -0.3, 0.02])
+        sensor_data = self.sensor_data(controller, np.array([7.0, 7.0, 7.0, 7.0]))
+        p = controller.params
+        expected_f = -controller.f + sensor_data.pose.T @ (sensor_data.v_dot*p.m - p.m*params.Environment.g*np.array([0.0, 0.0, -1.0]))
+        expected_tq = (p.inertia @ sensor_data.omega_dot + np.cross(sensor_data.omega, p.inertia @ sensor_data.omega)
+                       - controller.torque)
+        np.testing.assert_allclose(controller.get_sensed_disturbance(sensor_data), np.hstack((expected_f, expected_tq)))
+
+    def test_saturated_rotor_is_not_a_disturbance(self):
+        """A rotor commanded to a thrust it cannot give (speed stuck at 0): the commanded measurement counts the
+        missing torque as disturbance, the applied measurement does not."""
+        controller = self.make()
+        commanded = np.array([7.0, 8.0, 7.5, 6.5])
+        wrench = controller.params.m_thrust_to_wrench @ commanded
+        controller.f, controller.torque = np.array([0.0, 0.0, wrench[0]]), wrench[1:]
+        actual = commanded.copy(); actual[1] = 0.0
+        sensor_data = self.sensor_data(controller, actual)
+        applied = controller.get_sensed_disturbance(sensor_data)
+        controller.is_measuring_applied_wrench = False
+        commanded_meas = controller.get_sensed_disturbance(sensor_data)
+        missing = controller.params.m_thrust_to_wrench @ (actual - commanded)   # what the rotors failed to give
+        self.assertLess(np.abs(commanded_meas[3:] - applied[3:] - missing[1:]).max(), 0.05)
+        self.assertGreater(np.abs(missing[1:]).max(), 1.0)
+
+    def test_without_inflow_model_measures_against_the_hover_table(self):
+        """is_using_inflow_model False: the applied wrench is the table at zero relative wind (the model the
+        allocation inverts then), so the inflow thrust change appears in the measured disturbance."""
+        controller = self.make()
+        thrust = np.array([7.0, 8.0, 7.5, 6.5])   # what the rotors give at the local wind
+        sensor_data = self.sensor_data(controller, thrust, wind=np.array([0.0, 0.0, -5.0]))
+        with_inflow = controller.get_sensed_disturbance(sensor_data)
+        controller.is_using_inflow_model = False
+        no_inflow = controller.get_sensed_disturbance(sensor_data)
+        hover = np.array([(self.table.get_rotor_forces(np.zeros(3), np.zeros(3), np.eye(3), r.rotation_speed,
+                                                       r.is_ccw_blade)[0])[2] for r in sensor_data.rotors.rotors])
+        shift = controller.params.m_thrust_to_wrench @ (thrust - hover)   # rotor wrench the hover model mis-predicts
+        np.testing.assert_allclose(no_inflow[2], with_inflow[2] + shift[0], atol=0.05)
+        np.testing.assert_allclose(no_inflow[3:], with_inflow[3:] + shift[1:], atol=0.01)
+        np.testing.assert_allclose(no_inflow[:2], with_inflow[:2])
+        self.assertLess(shift[0], -1.0)   # downward wind through the disk: the hover model over-predicts thrust
 
 
 if __name__ == '__main__':

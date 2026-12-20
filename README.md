@@ -33,7 +33,7 @@ Each module has its own README with the full formulation. The sections below sum
 
 The controller is the geometric tracking controller on SE(3) [2], implemented following [5]. The position loop is a PD on position and velocity error with gravity and acceleration feed-forward, and it subtracts the estimated disturbance force. The attitude loop subtracts the estimated disturbance torque, saturated. Rotor speeds are found by inverting the BEMT lookup table at each rotor's local wind. Why the torque compensation is necessary is shown in [drone/lessons_learned.md](drone/lessons_learned.md).
 
-Each estimator models the disturbance as a set of basis functions times coefficients. The coefficients are adapted online by the composite adaptation law of Neural-Fly [4], run as a Kalman filter. They are driven by the tracking error and by the measured disturbance: the force and torque that the rigid-body equations need, minus the thrust and torque commanded in the last control step. The formulation is in the [drone README](drone/README.md).
+Each estimator models the disturbance as a set of basis functions times coefficients. The coefficients are adapted online by the composite adaptation law of Neural-Fly [4], run as a Kalman filter. They are driven by the tracking error and by the measured disturbance: the force and torque that the rigid-body equations need, minus the thrust and torque the rotors apply (rotor table at the sensed rotor speeds, so rotor lag and saturation are not mistaken for disturbance). The formulation is in the [drone README](drone/README.md).
 
 <table>
   <tr>
@@ -65,7 +65,7 @@ The closed-form lift and drag coefficient curves over the angle of attack are ri
 |---|---|
 | **DAIML** (replication of [4]) | a φ-net basis shared across wind conditions, with per-condition coefficients and an adversarial discriminator during training |
 | **Windowed GRU predictor + adaptive residual** (ours, first proposal) | a GRU over the last 0.1 s of state, rotor speeds and local rotor wind predicts the disturbance directly; an online adaptive term with a constant basis absorbs the residual. Best in-domain fit, but it does not generalize to out-of-domain wind |
-| **WIBA** (ours, final proposal) | a **pure MLP** (residual feed-forward blocks, no GRU or other recurrent layer) maps the flattened last 0.1 s window of wind-magnitude-free features to a basis; the disturbance is the basis times bilinear coefficients, which a hypernetwork of wind speed produces in training and recursive least squares fits in flight |
+| **WIBA** (ours, final proposal) | a **pure MLP** (residual feed-forward blocks, no GRU or other recurrent layer) maps the flattened last 0.1 s window of wind-magnitude-free features to a basis; the disturbance is the basis times bilinear coefficients, which a hypernetwork of the relative wind speed produces in training and Neural-Fly's adaptation law (the same observer as DAIML) fits in flight |
 
 All three can be trained on force and torque labels together. How we arrived at WIBA (why a plain MLP fails, why a time window helps, why the GRU does not generalize) is summarized in **[learning/lessons_learned.md](learning/lessons_learned.md)**; the controller-side lessons are in **[drone/lessons_learned.md](drone/lessons_learned.md)**. `drone/estimator_replay.py` compares the deployed estimators on logged flights. The adaptive estimators update on the current measurement before reporting, while WIBA predicts before it updates; see the [drone README](drone/README.md) for how to read the chart:
 
