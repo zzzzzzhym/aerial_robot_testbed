@@ -118,6 +118,18 @@ class TestSessionIo(unittest.TestCase):
         self.assertEqual(self.ws.names(), ["clear_simulation", "end_experiment"])
         self.client.close.assert_called_once()
 
+    def test_close_ends_experiment_when_world_was_replaced(self):
+        """After "Runtime simulation stopped" the handle is stale: refresh the generation, clear, end the Experiment."""
+        def stale_once(*args, **kwargs):
+            self.ws.calls.append(("clear_simulation", args, kwargs))
+            if "refresh" not in self.ws.names():
+                raise fs.flarelive_client.StaleHandleError("stale_handle", "The active World changed before execution.")
+        self.ws.clear_simulation = stale_once
+        self.session.close()
+        self.assertEqual(self.ws.names(), ["clear_simulation", "refresh", "clear_simulation", "end_experiment"])
+        self.assertFalse(self.ws.state.has_experiment)
+        self.client.close.assert_called_once()
+
     def test_find_system_defaults_to_fluid_solver(self):
         self.session.find_system()
         self.assertEqual(self.ws.calls[-1][1], (fs.FLUID_SYSTEM,))
