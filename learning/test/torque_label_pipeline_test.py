@@ -25,13 +25,12 @@ class TestDaimlTorqueSchemas(unittest.TestCase):
         self.assertEqual(factory.input_headers, data_factory.DaimlDataFactory().input_headers)
         self.assertIn("pure_diaml_net_force_torque", factory.normalization_params_file_path)
 
-    def test_torque_schema_adds_omega_dot_input(self):
+    def test_torque_schema_has_the_force_inputs_and_no_label_terms(self):
         factory = data_factory.DaimlTorqueDataFactory()
         self.assertEqual(factory.label_headers, ["torque_disturb_sensed_raw_0", "torque_disturb_sensed_raw_1",
                                                  "torque_disturb_sensed_raw_2"])
-        for name in ["omega_dot_body_0", "sensed_omega_0", "torque_ctrl_input_0"]:
-            self.assertIn(name, factory.input_headers)
-        self.assertEqual(len(factory.input_headers), len(data_factory.DaimlDataFactory().input_headers) + 3)
+        self.assertEqual(factory.input_headers, data_factory.DaimlDataFactory().input_headers)
+        self.assertFalse(any(h.startswith("omega_dot_body") for h in factory.input_headers))   # label term
 
     def test_pipelines_use_the_matching_factory(self):
         for arch, factory_class in [(training_manager.ModelArchitecture.DAIML, data_factory.DaimlDataFactory),

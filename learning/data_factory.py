@@ -605,7 +605,7 @@ class DaimlForceTorqueDataFactory(DaimlDataFactory):
 
 
 class DaimlTorqueDataFactory(DaimlDataFactory):
-    """DAIML v2: separate torque phi net, label = disturbance torque, inputs add omega_dot_body
+    """DAIML v2: separate torque phi net, label = disturbance torque, same inputs as the force phi
     (config pure_diaml_net_torque)."""
     @staticmethod
     def get_default_config_path():

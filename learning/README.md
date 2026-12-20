@@ -38,7 +38,7 @@ Flights are logged by the simulators (`simulation/`, `external_sim/`) into `data
 | disturbance force | `f_disturb_sensed_raw`, $y_f = R^\top m(\dot v + g e_3) - f$ |
 | disturbance torque | `torque_disturb_sensed_raw`, $y_\tau = J\dot\Omega + \Omega\times J\Omega - \tau$ (body-frame $\dot\Omega$; $\tau$, like $f$ in the force label, is the command applied during the step, i.e. the previous tick's command) |
 
-The torque columns are written by `python -m learning.signal_post_processing --torque-only <subfolders>`. The same command also writes `omega_dot_body` and `torque_ctrl_input_prev`, the extra inputs of the v2 torque models.
+The torque columns are written by `python -m learning.signal_post_processing --torque-only <subfolders>`. The same command also writes `omega_dot_body` and `torque_ctrl_input_prev`, the terms the torque label is built from. They are not model inputs (see below).
 
 Each model's inputs and labels are listed in `config/<model>/input_label_map.yaml`. The pipeline is `data_factory.py` → `normalization.py` → `trainer.py` / `validator.py`, assembled per architecture by `training_manager.PipelineFactory(ModelArchitecture.X)`.
 
@@ -52,7 +52,7 @@ DAIML (Domain Adversarially Invariant Meta-Learning) is Neural-Fly's method [1].
 - **Deployment:** $a$ is adapted online by the composite adaptation law (see [drone](../drone/README.md)).
 - **Torque variants:**
   - v1 (`DAIML_FORCE_TORQUE`): one φ-net trained on force + torque labels.
-  - v2 (`DAIML_TORQUE`): a separate torque φ-net with $\dot\Omega$ as an extra input.
+  - v2 (`DAIML_TORQUE`): a separate torque φ-net with the same inputs as the force φ-net.
 
 ### Windowed GRU predictor + adaptive residual (`sequence_model.py`, `config/sequence_net*`)
 
@@ -107,7 +107,7 @@ flowchart LR
         direction LR
         x2["window x_{k-9:k}"] --> phi2["frozen φ-net"]
         phi2 --> bil2(("[φ; 1]ᵀ â"))
-        rls["RLS, forgetting 0.98<br/>(starts from a0)"] -->|"â"| bil2
+        rls["DAIML's adaptation law<br/>(per axis, a(0) = 0)"] -->|"â"| bil2
         bil2 --> d["d̂ → controller"]
         meas["measured disturbance"] --> rls
     end
@@ -117,26 +117,29 @@ flowchart LR
 
 The a-net only exists to shape φ during training. Once training ends it is dropped, and the wind magnitude it consumed is replaced by the online estimate â.
 
-- **WIBA:** a hypernetwork (`CoefficientNet`) maps the wind magnitude of *each sample* to the coefficients $a$, and is trained jointly with $\phi$. Because $a$ can depend on nothing but the magnitude, $\phi$ is forced to explain everything else and becomes a wind-invariant basis. After training, the wind network is **thrown away**: only $\phi$ (plus a prior $a_0$) is deployed.
+- **WIBA:** a hypernetwork (`CoefficientNet`) maps the relative wind speed $|R^\top(w - v)|$ of *each sample* to the coefficients $a$, and is trained jointly with $\phi$. Because $a$ can depend on nothing but the magnitude, $\phi$ is forced to explain everything else and becomes a wind-invariant basis. After training, the wind network is **thrown away**: only $\phi$ (plus a prior $a_0$) is deployed.
 - **DAIML (for contrast):** each training dataset is one discrete wind condition with its own least-squares $a$. A discriminator $h$ is trained with a cross-entropy loss to classify the condition ID from $\phi$, and $\phi$ is trained adversarially against it. Wind enters training only as a discrete class label.
 - **What this buys:**
   - WIBA treats wind as a continuous variable. The magnitude is read per sample, so it may vary within a single dataset (gusts, wall effects), and nothing needs to be binned or labelled as a condition.
   - Datasets with different or time-varying winds can be mixed freely.
   - The coefficients are a smooth function of the magnitude, rather than one independent fit per condition.
-- **Caveat:** online, the RLS fits the full coefficient matrix $a$ and does not restrict it to the one-parameter family the hypernetwork produced in training. The "magnitude only" structure is learned into $\phi$, not enforced in flight.
+- **Caveat:** online, the adaptation fits the full coefficient matrix $a$ and does not restrict it to the one-parameter family the hypernetwork produced in training. The "magnitude only" structure is learned into $\phi$, not enforced in flight.
 
-- **$\phi$ (WIBANet, deployed):** a pure MLP with residual feed-forward blocks (not a GRU) over the flattened 10-frame window. Each frame holds 29 magnitude-free features:
-  - attitude quaternion (4), velocity (3), body rate (3) and the four rotor speeds (4);
-  - each rotor's induced velocity (4 × 3);
-  - the body-frame *direction* of the relative airspeed (3), without its magnitude.
+- **$\phi$ (WIBANet, deployed):** a pure MLP with residual feed-forward blocks (not a GRU) over the flattened 10-frame window. Each frame holds 21 magnitude-free features, all in the body frame:
+  - attitude quaternion (4), body-frame velocity $R^\top v$ (3), body rate (3) and the four rotor speeds (4);
+  - each rotor's induced velocity along the body z axis (4);
+  - the *direction* of the relative wind the body feels, $R^\top(w - v)/|R^\top(w - v)|$ (3), without its magnitude.
+- **Training labels:** body-frame disturbance force and torque. The hypernetwork input $|R^\top(w - v)|$ varies with the flight speed within each wind condition.
 - **$a$ (bilinear coefficients):** produced by the throw-away hypernetwork in training (see above).
-- **Online:** $a$ is recovered by recursive least squares with a forgetting factor (0.98) on the measured disturbance. Each tick the estimator *predicts* with the current $a$, then adapts on the measurement.
+- **Online** (`drone.disturbance_estimator.WIBADisturbanceEstimator`): by default (`law="daiml"`) $a$ is adapted by DAIML's observer, unchanged: per axis, from $a = 0$, on the label normalized with the checkpoint's training-label mean and std, with the composite tracking-error term. Only the basis differs from DAIML. `law="wiba"` keeps WIBA's own fit: recursive least squares with a forgetting factor (0.98) from the prior $a_0$, or its Kalman form; each tick it *predicts* with the current $a$, then adapts on the measurement.
 
 Torque variants:
 - v1 (`python -m learning.wiba_trainer shared`): one basis for force and torque, $n_{out} = 6$.
-- v2 (`... torque`): a separate torque basis with $\dot\Omega$ and the previous torque as inputs.
+- v2 (`... torque`): a separate torque basis on the same 21 features.
 
-MLP vs GRU basis (ablation): `--basis gru` (`WIBANet(basis="gru")`) swaps the ResMLP for a 2 × 224 GRU over the same window, at the same size (0.478 M vs 0.475 M parameters). Everything else stays the same. `python -m learning.wiba_basis_comparison train|evaluate|plot` trains both bases on 5 seeds with a block hold-out and compares their streaming force and torque errors.
+No torque model takes $\dot\Omega$ or the previous torque as an input. Together with $\Omega$ they are every term of $y_\tau$, so a model given them reconstructs the current measurement instead of predicting the disturbance. The first v2 models did, and were removed for that reason (`claude/neural_fly/WORKLOG.md`).
+
+MLP vs GRU basis (ablation): `--basis gru` (`WIBANet(basis="gru")`) swaps the ResMLP for a 2 × 220 GRU over the same window, at the same size (0.456 M vs 0.455 M parameters). Everything else stays the same. `python -m learning.wiba_basis_comparison train|evaluate|plot` trains both bases on 5 seeds with a block hold-out and compares their streaming force and torque errors.
 
 The GRU is slightly better in-domain and near a wall. It is slightly worse at out-of-domain wind: force 1.25 vs 1.16 N at x = −7 m/s, and 1.77 vs 1.68 N at x = −9 m/s. It also costs 3.6× the inference time, so the MLP stays the default. See [lessons learned §5](lessons_learned.md#5-a-gru-basis-inside-wiba-does-not-help-out-of-domain).
 

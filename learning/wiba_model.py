@@ -5,10 +5,11 @@ Isolates the wind MAGNITUDE so it is never a deployed-network input, and recover
 
   - phi(state): a flattened-window ResMLP basis (default; "basis": "gru" in the checkpoint selects a
     GRU over the same window, the Step-5 ablation), DEPLOYED. Its inputs are ONLY in-domain,
-    magnitude-FREE features -- quaternion, ego velocity v, sensed body rate, rotor speeds,
-    rotor INDUCED velocity v_i = sensed_wind - local_wind + rotor_velocity (in-domain even at an
-    OOD background wind), and the flow DIRECTION unit(R^T(wind - v)) with NO magnitude. Because
-    the network never sees the wind magnitude, it never extrapolates -> no OOD collapse.
+    magnitude-FREE features, every vector in the BODY frame -- quaternion, body velocity R^T v, sensed
+    body rate, rotor speeds, the body-z rotor INDUCED velocity (R^T v_i)_z with v_i = sensed_wind -
+    local_wind + rotor_velocity (in-domain even at an OOD background wind), and the flow DIRECTION
+    unit(R^T(wind - v)) (the oncoming wind felt by the body) with NO magnitude. Because the network
+    never sees the relative-wind magnitude, it never extrapolates -> no OOD collapse.
   - a in R^{(K+1)x3}: the per-axis coefficients that carry ALL the wind dependence. A separate
     hypernetwork (WindNet) produced `a` during training so phi would become a wind-invariant
     basis; that hypernetwork is DISCARDED at deployment. Online, `a` is recovered by causal
@@ -26,8 +27,8 @@ shared covariance P) from the measured disturbance via RLS with a forgetting fac
 
 Outputs ("labels" in the checkpoint, body frame): ("force",) -> a in R^{(K+1)x3};
 ("force", "torque") -> one shared phi, a in R^{(K+1)x6} (v1); ("torque",) -> a torque-only basis (v2),
-whose frame may append extra per-frame fields ("extra_fields", e.g. omega_dot_body,
-torque_ctrl_input_prev) after the 29 magnitude-free features. Checkpoints without "labels" are force-only.
+whose frame may append extra per-frame fields ("extra_fields") after the 21 magnitude-free features
+(none of the deployed variants uses any). Checkpoints without "labels" are force-only.
 """
 import collections
 
@@ -40,9 +41,9 @@ import torch.nn.functional as F
 # ----------------------------------------------------------------------------------------------
 # Feature construction (shared contract between training and deployment)
 # ----------------------------------------------------------------------------------------------
-# Per-frame magnitude-free feature layout (29 dims), in this fixed order:
-#   q(4) + v(3) + sensed_omega(3) + rotor_rotation_spd(4) + v_i(4 rotors x 3) + flow_direction(3)
-BASIS_FRAME_DIM = 29
+# Per-frame magnitude-free feature layout (21 dims), in this fixed order, every vector in the BODY frame:
+#   q(4) + v_body(3) + sensed_omega(3) + rotor_rotation_spd(4) + v_i_body_z(4 rotors x 1) + flow_direction(3)
+BASIS_FRAME_DIM = 21
 ROTORS = 4
 
 
@@ -58,36 +59,44 @@ def quat_to_R(q: np.ndarray) -> np.ndarray:
 
 
 def basis_frame_from_fields(field_values: dict) -> np.ndarray:
-    """Build ONE magnitude-free feature frame [29] from a dict of raw controller fields.
+    """Build ONE magnitude-free feature frame [21] from a dict of raw controller fields.
 
     Required keys (value = array-like):
-      q(4), v(3), sensed_omega(3),
-      rotor_{r}_rotation_spd (scalar), rotor_{r}_sensed_wind_velocity(3),
-      rotor_{r}_local_wind_velocity(3), rotor_{r}_velocity(3)   for r in 0..3
-    The background-wind VECTOR (rotor_0_local_wind_velocity) enters only through its DIRECTION;
-    its magnitude never reaches the feature vector.
+      q(4) [w,x,y,z] body->world, v(3) world, sensed_omega(3) body,
+      rotor_{r}_rotation_spd (scalar), rotor_{r}_sensed_wind_velocity(3) world,
+      rotor_{r}_local_wind_velocity(3) world, rotor_{r}_velocity(3) world   for r in 0..3
+    Output (all vectors in the BODY frame, R = body->world from q):
+      q, R^T v, sensed_omega, rotor speeds, (R^T v_i_r)_z per rotor, unit(R^T(wind - v)).
+    The relative wind R^T(wind - v) enters only through its DIRECTION; its magnitude (relative_wind_speed,
+    the training-only a-net input) never reaches the feature vector.
     """
     def g(name):
         return np.atleast_1d(np.asarray(field_values[name], dtype=float)).reshape(-1)
 
     q = g("q"); v = g("v"); om = g("sensed_omega")
+    R = quat_to_R(q)                                   # body -> world
     spd = np.array([g(f"rotor_{r}_rotation_spd")[0] for r in range(ROTORS)])
-    vi = []
+    vi_z = np.empty(ROTORS)
     for r in range(ROTORS):
         sw = g(f"rotor_{r}_sensed_wind_velocity")
         lw = g(f"rotor_{r}_local_wind_velocity")
         rv = g(f"rotor_{r}_velocity")
-        vi.append(sw - lw + rv)                       # induced velocity (in-domain at OOD wind)
-    vi = np.concatenate(vi)                            # [12]
-    wind = g("rotor_0_local_wind_velocity")           # background wind (world)
-    R = quat_to_R(q)
-    rel = R.T @ (wind - v)                             # body-frame relative airspeed
+        vi_z[r] = (R.T @ (sw - lw + rv))[2]           # induced velocity, body z (in-domain at OOD wind)
+    rel = relative_wind_body(q, g("rotor_0_local_wind_velocity"), v)
     direction = rel / (np.linalg.norm(rel) + 1e-6)    # DIRECTION only, magnitude dropped
-    return np.concatenate([q, v, om, spd, vi, direction])
+    return np.concatenate([q, R.T @ v, om, spd, vi_z, direction])
+
+
+def relative_wind_body(q, wind, v) -> np.ndarray:
+    """Oncoming wind felt by the body, R^T (wind - v) (body frame): background wind minus ego velocity,
+    without the rotor inflow. Its direction is a basis feature; its magnitude is the a-net input.
+    Vectorized: q [...,4], wind [...,3] (world), v [...,3] (world) -> [...,3]."""
+    R = quat_to_R(q)
+    return np.einsum("...ji,...j->...i", R, np.asarray(wind, float) - np.asarray(v, float))
 
 
 def frame_from_fields(field_values: dict, extra_fields=()) -> np.ndarray:
-    """Per-frame feature vector: the 29 magnitude-free basis features, then each extra field
+    """Per-frame feature vector: the 21 magnitude-free basis features, then each extra field
     (name, dims) in order -- dims None = scalar, else the listed components."""
     cols = [basis_frame_from_fields(field_values)]
     for name, dims in extra_fields:
@@ -134,7 +143,7 @@ class _WindowGRU(nn.Module):
     """GRU over the window frames (oldest first) -> LayerNorm(last hidden) -> Linear -> dout.
     Takes the SAME flattened, normalized window as _ResMLP and reshapes it to [N, window, frame_dim],
     so normalization, features and the streaming buffer are shared with the MLP basis."""
-    def __init__(self, frame_dim, dout, hidden=224, layers=2):
+    def __init__(self, frame_dim, dout, hidden=220, layers=2):
         super().__init__()
         self.frame_dim = frame_dim
         self.gru = nn.GRU(frame_dim, hidden, num_layers=layers, batch_first=True)
@@ -156,7 +165,7 @@ class WIBANet(nn.Module):
     basis = "mlp" (default): ResMLP over the flattened window (width, blocks).
     basis = "gru": GRU over the window frames (frame_dim, gru_hidden, gru_layers); same input and output."""
     def __init__(self, in_dim: int, k: int, width: int = 256, blocks: int = 3, basis: str = "mlp",
-                 frame_dim: int = None, gru_hidden: int = 224, gru_layers: int = 2):
+                 frame_dim: int = None, gru_hidden: int = 220, gru_layers: int = 2):
         super().__init__()
         if basis == "mlp":
             self.net = _ResMLP(in_dim, k, width=width, blocks=blocks)
@@ -180,7 +189,7 @@ def make_wiba_net(pkg: dict) -> WIBANet:
     return WIBANet(window * frame_dim, int(pkg["K"]),
                    width=int(pkg.get("width", 256)), blocks=int(pkg.get("blocks", 3)),
                    basis=pkg.get("basis", "mlp"), frame_dim=frame_dim,
-                   gru_hidden=int(pkg.get("gru_hidden", 224)), gru_layers=int(pkg.get("gru_layers", 2)))
+                   gru_hidden=int(pkg.get("gru_hidden", 220)), gru_layers=int(pkg.get("gru_layers", 2)))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -194,13 +203,20 @@ class WIBAEstimator:
     add_torque_on_basis : for a checkpoint without torque, append 3 torque columns on the same
                  basis (zero prior, fitted online) so the estimator still reports a torque.
 
+    noise : None (default) = the RLS above. {"force": (q, r), "torque": (q, r)} = Kalman form instead, the
+                 random-walk model DAIML's adaptation uses: a drifts by N(0, q I) per step, the measurement has noise
+                 variance r; one covariance per label group (force and torque have different noise), no forgetting
+                 factor, so P stays bounded when phi is not exciting. Bandwidth is set by q / r.
+
     The RLS here uses a single covariance P shared across all output axes with a per-axis
     coefficient column a[:,axis]. Because phi, lam and P0 are identical across axes, this is
     numerically identical to running independent per-axis RLS filters (the experiment form), and
     adding output columns never changes the existing ones.
     """
+    noise = None   # Kalman (q, r) per label, set in __init__; None = RLS (class default for instances built without __init__)
+
     def __init__(self, ckpt_path: str, lam_ff: float = 0.98, p0: float = 10.0,
-                 use_prior: bool = True, add_torque_on_basis: bool = False):
+                 use_prior: bool = True, add_torque_on_basis: bool = False, noise: dict = None):
         pkg = torch.load(ckpt_path, map_location="cpu")
         self.window = int(pkg["window"]); self.K = int(pkg["K"])
         self.frame_dim = int(pkg["frame_dim"])
@@ -212,21 +228,32 @@ class WIBAEstimator:
         self.x_mean = np.asarray(pkg["x_mean"], float)     # [window*frame_dim]
         self.x_scale = np.asarray(pkg["x_scale"], float)   # multiplicative (1/std)
         self.a0 = np.asarray(pkg["a0"], float)             # [K+1, n_outputs] physical-unit prior
+        n_lab = self.a0.shape[1]
+        # training-label statistics (labels order), the normalization of the DAIML-law observer; checkpoints saved
+        # before label_mean was stored report mean 0
+        self.label_mean = np.asarray(pkg.get("label_mean", np.zeros(n_lab)), float)
+        self.label_std = np.asarray(pkg.get("label_scale", np.ones(n_lab)), float)
         if add_torque_on_basis and "torque" not in self.labels:
             self.labels = self.labels + ("torque",)
             self.a0 = np.hstack([self.a0, np.zeros((self.K + 1, LABEL_DIMS["torque"]))])
+            self.label_mean = np.hstack([self.label_mean, np.zeros(LABEL_DIMS["torque"])])
+            self.label_std = np.hstack([self.label_std, np.ones(LABEL_DIMS["torque"])])
         self.slices, start = {}, 0
         for name in self.labels:
             self.slices[name] = slice(start, start + LABEL_DIMS[name]); start += LABEL_DIMS[name]
         if self.a0.shape[1] != start:
             raise ValueError(f"a0 has {self.a0.shape[1]} columns, labels {self.labels} need {start}")
         self.lam_ff = float(lam_ff); self.p0 = float(p0)
+        self.noise = None if noise is None else {name: (float(q), float(r)) for name, (q, r) in noise.items()}
+        if self.noise is not None and set(self.noise) != set(self.labels):
+            raise ValueError(f"noise needs one (q, r) per label {self.labels}, got {sorted(self.noise)}")
         self.use_prior = bool(use_prior)
         self.reset()
 
     def reset(self):
         self.a = self.a0.copy() if self.use_prior else np.zeros_like(self.a0)
         self.P = np.eye(self.K + 1) * self.p0
+        self.P_group = {name: np.eye(self.K + 1) * self.p0 for name in self.labels}   # Kalman form only
         self.buffer = collections.deque(maxlen=self.window)
         self.pred = np.zeros(self.a0.shape[1])
         self._phi_cur = None
@@ -243,10 +270,14 @@ class WIBAEstimator:
         with torch.no_grad():
             return self.net(torch.from_numpy(xn).float()).numpy()[0]   # [K+1]
 
+    def basis(self, field_values: dict) -> np.ndarray:
+        """phi_tilde = [phi; 1] of this tick (advances the rolling window: call once per tick)."""
+        self._phi_cur = self._phi(field_values)
+        return self._phi_cur
+
     def predict(self, field_values: dict) -> np.ndarray:
         """Compute phi for this tick and return the physical prediction of all outputs (labels order)."""
-        self._phi_cur = self._phi(field_values)
-        self.pred = self._phi_cur @ self.a            # a is already in physical units
+        self.pred = self.basis(field_values) @ self.a            # a is already in physical units
         return self.pred
 
     def measurement_for_labels(self, measured_force=None, measured_torque=None) -> np.ndarray:
@@ -260,11 +291,25 @@ class WIBAEstimator:
         measured: all outputs in labels order (for a force-only model: the 3 force components)."""
         phi = self._phi_cur
         y = np.asarray(measured, float).reshape(-1)[:self.a.shape[1]]
+        if self.noise is not None:
+            self._adapt_kalman(phi, y)
+            return
         Pphi = self.P @ phi
         g = Pphi / (self.lam_ff + phi @ Pphi)
         err = y - phi @ self.a
         self.a = self.a + np.outer(g, err)
         self.P = (self.P - np.outer(g, Pphi)) / self.lam_ff
+
+    def _adapt_kalman(self, phi: np.ndarray, y: np.ndarray) -> None:
+        """Kalman update per label group: K = P phi / (phi^T P phi + r); a += K (y - phi^T a); P = (I - K phi^T) P + q I."""
+        for name, sl in self.slices.items():
+            q, r = self.noise[name]
+            P = self.P_group[name]
+            Pphi = P @ phi
+            gain = Pphi / (phi @ Pphi + r)
+            self.a[:, sl] = self.a[:, sl] + np.outer(gain, y[sl] - phi @ self.a[:, sl])
+            P = P - np.outer(gain, Pphi)
+            self.P_group[name] = 0.5 * (P + P.T) + q * np.eye(self.K + 1)
 
     def step(self, field_values: dict, measured=None) -> np.ndarray:
         """Causal step: predict with current a, then (if a measurement is given) adapt."""
