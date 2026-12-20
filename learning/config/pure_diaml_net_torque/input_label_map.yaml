@@ -1,9 +1,9 @@
 # DAIML v2: a SEPARATE phi net for the disturbance torque (body frame); the force keeps its own
-# force-only phi (pure_diaml_net). Inputs are the pure_diaml_net inputs plus the body angular
-# acceleration omega_dot_body -- together with sensed_omega and torque_ctrl_input these are the terms of
-# the sensed disturbance torque J*omega_dot + omega x J*omega - torque_ctrl_input. Both
-# omega_dot_body and the label torque_disturb_sensed_raw are written by learning.signal_post_processing.
-# Model / trainer configs are shared with pure_diaml_net (same architecture and training).
+# force-only phi (pure_diaml_net). Inputs are exactly the pure_diaml_net inputs. The body angular
+# acceleration (omega_dot_body) is NOT an input: with sensed_omega and the control torque it is every term
+# of the label J*omega_dot + omega x J*omega - torque, so the net would reconstruct the measurement instead
+# of predicting the disturbance. The label torque_disturb_sensed_raw is written by
+# learning.signal_post_processing. Model / trainer configs are shared with pure_diaml_net.
 input: # list of data feild names in the csv file
   position:
     - 0
@@ -19,10 +19,6 @@ input: # list of data feild names in the csv file
     - 1
     - 2
   sensed_omega:
-    - 0
-    - 1
-    - 2
-  omega_dot_body:
     - 0
     - 1
     - 2

@@ -3,11 +3,12 @@
 Builds the two kernel groups and fits them jointly, then saves a checkpoint consumable by
 learning/wiba_model.py:WIBAEstimator (which runs the phi basis + online RLS):
 
-  phi-net (DEPLOYED)  : WIBANet -- flattened-window ResMLP (basis="gru": a GRU over the same window) over magnitude-FREE features
-                        (q, v, sensed_omega, rotor speed, kinematic induced velocity v_i, flow
-                        direction). Shared with inference via wiba_model.basis_frame_from_fields.
-  a-net   (TRAINING)  : CoefficientNet -- a hypernetwork mapping the wind MAGNITUDE (the single OOD
-                        degree of freedom) to the coefficient matrix a in R^{(K+1)x3}. It forces phi
+  phi-net (DEPLOYED)  : WIBANet -- flattened-window ResMLP (basis="gru": a GRU over the same window) over magnitude-FREE features,
+                        all in the body frame (q, R^T v, sensed_omega, rotor speed, body-z kinematic induced
+                        velocity, flow direction of R^T(wind - v)). Shared with inference via
+                        wiba_model.basis_frame_from_fields.
+  a-net   (TRAINING)  : CoefficientNet -- a hypernetwork mapping the relative-wind SPEED |R^T(wind - v)| (the
+                        magnitude of the flow whose direction phi sees) to the coefficient matrix a in R^{(K+1)x3}. It forces phi
                         to become wind-invariant, then is DISCARDED: at inference a is recovered
                         on-the-fly by RLS. (Wind DIRECTION already lives in phi, so a-net input is 1-D.)
 
@@ -15,10 +16,10 @@ d = [phi(state); 1] @ a.  Checkpoint saves ONLY phi + normalization + an a0 prio
 least-squares a), since the a-net is not deployed.
 
 Labels (body frame) select what d is: ("force",) -- the original force model; ("force", "torque") --
-v1, ONE shared phi for force and torque, a in R^{(K+1)x6}; ("torque",) -- v2, a separate torque basis,
-usually with extra per-frame inputs (TORQUE_EXTRA_FIELDS: body angular acceleration and the previous
-control torque, the remaining terms of the sensed disturbance torque). The torque label and those
-inputs are written by learning.signal_post_processing (torque columns). The loss and the model
+v1, ONE shared phi for force and torque, a in R^{(K+1)x6}; ("torque",) -- v2, a separate torque basis on the
+same 21 features. No label term (body angular acceleration, previous control torque) is a basis input: the net
+would reconstruct the measured torque instead of predicting it. The torque label is written by
+learning.signal_post_processing (torque columns). The loss and the model
 selection use per-axis normalized errors so force (N) and torque (N m) are weighted alike.
 
 Run (from repo root):
@@ -37,19 +38,18 @@ import pandas as pd
 import torch
 import torch.nn as nn
 
-from learning.wiba_model import WIBANet, BASIS_FRAME_DIM, quat_to_R
+from learning.wiba_model import WIBANet, BASIS_FRAME_DIM, quat_to_R, relative_wind_body
 
 torch.set_default_dtype(torch.float32)
 
 WINDOW, K, WIDTH, BLOCKS = 10, 16, 256, 3
-GRU_HIDDEN, GRU_LAYERS = 224, 2   # basis="gru": 2 x 224 matches the 3 x 256 ResMLP in size (~0.47 M params)
+GRU_HIDDEN, GRU_LAYERS = 220, 2   # basis="gru": 2 x 220 matches the 3 x 256 ResMLP in size (~0.455 M params, 21-dim frames)
 VAL_FRAC = 0.15
 DEV = torch.device("cpu")
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DEFAULT_TRAIN = os.path.join(REPO, "data", "training", "wind_free_space_training_cfd_our_proposal")
 DEFAULT_OUT = os.path.join(REPO, "learning", "model", "wind_free_space_our_proposal_wiba_force.pth")
 LABEL_COLUMNS = {"force": "f_disturb_sensed_raw", "torque": "torque_disturb_sensed_raw"}
-TORQUE_EXTRA_FIELDS = [("omega_dot_body", [0, 1, 2]), ("torque_ctrl_input_prev", [0, 1, 2])]
 
 
 def _col(df, n):
@@ -59,28 +59,28 @@ def _col(df, n):
 
 def basis_features(df: pd.DataFrame) -> np.ndarray:
     """VECTORIZED magnitude-free per-frame features, identical layout to
-    wiba_model.basis_frame_from_fields:  q,v,omega,spd,v_i(4x3),direction(3) = 29.
+    wiba_model.basis_frame_from_fields, every vector in the BODY frame (R = body->world from q):
+    q(4), R^T v(3), sensed_omega(3), rotor speeds(4), (R^T v_i_r)_z(4), flow direction(3) = 21.
 
-    v_i is the KINEMATIC induced velocity (sensed_wind - local_wind + rotor_velocity): in-domain even
-    at an OOD background wind and computable online with no lookup table. The flow DIRECTION is the
-    unit body-frame relative airspeed (magnitude dropped)."""
+    v_i is the KINEMATIC induced velocity (sensed_wind - local_wind + rotor_velocity), body z only: in-domain
+    even at an OOD background wind and computable online with no lookup table. The flow DIRECTION is the
+    unit oncoming wind felt by the body, R^T(wind - v) (magnitude dropped)."""
     q = _col(df, "q"); v = _col(df, "v"); om = _col(df, "sensed_omega")
+    Rt = np.transpose(quat_to_R(q), (0, 2, 1))                                        # world -> body
     spd = np.stack([_col(df, f"rotor_{r}_rotation_spd").reshape(-1) for r in range(4)], 1)
-    vi = np.concatenate([_col(df, f"rotor_{r}_sensed_wind_velocity")
-                         - _col(df, f"rotor_{r}_local_wind_velocity")
-                         + _col(df, f"rotor_{r}_velocity") for r in range(4)], 1)      # [N,12]
-    wind = _col(df, "rotor_0_local_wind_velocity")
-    Rt = np.transpose(quat_to_R(q), (0, 2, 1))
-    rel = np.einsum("nij,nj->ni", Rt, wind - v)
+    vi_z = np.stack([np.einsum("nij,nj->ni", Rt, _col(df, f"rotor_{r}_sensed_wind_velocity")
+                               - _col(df, f"rotor_{r}_local_wind_velocity")
+                               + _col(df, f"rotor_{r}_velocity"))[:, 2] for r in range(4)], 1)   # [N,4]
+    rel = relative_wind_body(q, _col(df, "rotor_0_local_wind_velocity"), v)
     direction = rel / (np.linalg.norm(rel, axis=1, keepdims=True) + 1e-6)
-    X = np.concatenate([q, v, om, spd, vi, direction], 1)
+    X = np.concatenate([q, np.einsum("nij,nj->ni", Rt, v), om, spd, vi_z, direction], 1)
     assert X.shape[1] == BASIS_FRAME_DIM, (X.shape[1], BASIS_FRAME_DIM)
     return X
 
 
 def frame_features(df: pd.DataFrame, extra_fields=()) -> np.ndarray:
     """VECTORIZED per-frame features, identical layout to wiba_model.frame_from_fields:
-    the 29 basis features, then each extra field (name, dims) in order."""
+    the 21 basis features, then each extra field (name, dims) in order."""
     cols = [basis_features(df)]
     for name, dims in extra_fields:
         x = _col(df, name)
@@ -95,8 +95,10 @@ def label_values(df: pd.DataFrame, labels) -> np.ndarray:
 
 
 def wind_magnitude(df: pd.DataFrame) -> np.ndarray:
-    """a-net input: |background wind| (the single out-of-domain degree of freedom)."""
-    return np.linalg.norm(_col(df, "rotor_0_local_wind_velocity"), axis=1, keepdims=True)
+    """a-net input: speed of the oncoming wind felt by the body, |R^T(wind - v)| -- the magnitude of the
+    same body-frame relative wind whose direction is a basis feature (varies with the flight speed)."""
+    rel = relative_wind_body(_col(df, "q"), _col(df, "rotor_0_local_wind_velocity"), _col(df, "v"))
+    return np.linalg.norm(rel, axis=1, keepdims=True)
 
 
 class CoefficientNet(nn.Module):
@@ -155,7 +157,7 @@ def train_and_save(train_dir: str = DEFAULT_TRAIN, out_path: str = DEFAULT_OUT,
                    labels=("force",), extra_fields=(), basis: str = "mlp", val_mode: str = "random"):
     """Train the phi/a split on every CSV in train_dir; save the best-val phi basis checkpoint.
     labels: outputs of the basis (see module doc); extra_fields: per-frame inputs appended to the
-    29 basis features. Force-only keeps the original selection metric (physical RMSE in N); with
+    21 basis features. Force-only keeps the original selection metric (physical RMSE in N); with
     torque the metric is the per-axis normalized RMSE (N and N m are not commensurable).
     basis: "mlp" (ResMLP over the flattened window, default) or "gru" (GRU over the window frames);
     everything else (features, normalization, a-net, loss, split, selection) is identical.
@@ -227,7 +229,7 @@ def train_and_save(train_dir: str = DEFAULT_TRAIN, out_path: str = DEFAULT_OUT,
         "a0": a0.astype(np.float32),
         "window": WINDOW, "K": K, "frame_dim": frame_dim, "width": WIDTH, "blocks": BLOCKS,
         "labels": list(labels), "extra_fields": extra_fields,
-        "label_scale": ys_sc.astype(np.float32),
+        "label_scale": ys_sc.astype(np.float32), "label_mean": Ytr[fit].mean(0).astype(np.float32),
         "basis": basis, "gru_hidden": GRU_HIDDEN, "gru_layers": GRU_LAYERS,
         "val_mode": val_mode, "val_frac": VAL_FRAC, "val_metric": best_val, "seed": best_seed,
     }
@@ -242,7 +244,7 @@ def train_and_save(train_dir: str = DEFAULT_TRAIN, out_path: str = DEFAULT_OUT,
 VARIANTS = {
     "force":  dict(labels=("force",), extra_fields=(), out="wind_free_space_our_proposal_wiba_force.pth"),
     "shared": dict(labels=("force", "torque"), extra_fields=(), out="wind_free_space_our_proposal_wiba_shared.pth"),
-    "torque": dict(labels=("torque",), extra_fields=TORQUE_EXTRA_FIELDS, out="wind_free_space_our_proposal_wiba_torque.pth"),
+    "torque": dict(labels=("torque",), extra_fields=(), out="wind_free_space_our_proposal_wiba_torque.pth"),
 }
 
 

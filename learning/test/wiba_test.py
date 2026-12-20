@@ -7,6 +7,8 @@ Covers the correctness-critical pieces of learning/wiba_model.py:
      (wiba_trainer.basis_features) on real CSV rows -- otherwise train/deploy diverge.
   3. The flow-DIRECTION block is a unit vector and carries no magnitude (scaling the background
      wind relative vector leaves it unchanged); the wind magnitude never enters the frame.
+     Body frame: the velocity and induced-velocity blocks are R^T-rotated (known attitude), every block
+     but q is invariant to a common world yaw, and the a-net input |R^T(wind - v)| varies with v.
   4. Streaming estimator: predict/adapt shapes, and RLS converges on a synthetic linear target.
   5. Shared-P RLS == three independent per-axis RLS filters (the equivalence the module relies on).
   6. Torque: labels (force / force+torque / torque) and extra per-frame fields in the checkpoint,
@@ -84,24 +86,21 @@ class TestFeatureContract(unittest.TestCase):
         return fv
 
     def test_extra_fields_match_vectorized(self):
-        from learning.wiba_trainer import frame_features, TORQUE_EXTRA_FIELDS
-        if "omega_dot_body" not in self.df.columns:
-            self.skipTest("torque columns not generated (learning.signal_post_processing --torque-only)")
-        Xvec = frame_features(self.df, TORQUE_EXTRA_FIELDS)
-        self.assertEqual(Xvec.shape[1], BASIS_FRAME_DIM + 6)
+        from learning.wiba_trainer import frame_features
+        extra = [("sensed_dv", [0, 1, 2])]      # any logged vector column: tests the extra_fields mechanism
+        Xvec = frame_features(self.df, extra)
+        self.assertEqual(Xvec.shape[1], BASIS_FRAME_DIM + 3)
         for i in [0, 1, 250, len(self.df) - 1]:
             fv = self._row_fields(i)
-            for name, _ in TORQUE_EXTRA_FIELDS:
-                col = self.df[name]
-                fv[name] = np.array(self.literal_eval(col.iloc[i]))
-            np.testing.assert_allclose(frame_from_fields(fv, TORQUE_EXTRA_FIELDS), Xvec[i], atol=1e-9)
+            fv["sensed_dv"] = np.array(self.literal_eval(self.df["sensed_dv"].iloc[i]))
+            np.testing.assert_allclose(frame_from_fields(fv, extra), Xvec[i], atol=1e-9)
 
     def test_frame_dim(self):
         f = basis_frame_from_fields(self._row_fields(0))
         self.assertEqual(f.shape, (BASIS_FRAME_DIM,))
 
     def test_matches_vectorized(self):
-        Xvec = self.basis_features(self.df)              # [N, 29]
+        Xvec = self.basis_features(self.df)              # [N, 21]
         for i in [0, 1, 37, 250, len(self.df) - 1]:
             got = basis_frame_from_fields(self._row_fields(i))
             np.testing.assert_allclose(got, Xvec[i], atol=1e-9,
@@ -120,6 +119,65 @@ class TestFeatureContract(unittest.TestCase):
             fv[key] = v + 3.0 * (np.asarray(fv[key], float) - v)  # scale (wind-v) about v, x3
         f2 = basis_frame_from_fields(fv)
         np.testing.assert_allclose(f2[-3:], direction, atol=1e-5)
+
+
+    def test_a_net_input_is_relative_wind_speed_and_varies_in_flight(self):
+        from learning.wiba_trainer import wind_magnitude
+        from learning.wiba_model import relative_wind_body
+        c = wind_magnitude(self.df)[:, 0]
+        for i in [0, 250, len(self.df) - 1]:
+            fv = self._row_fields(i)
+            rel = relative_wind_body(fv["q"], fv["rotor_0_local_wind_velocity"], fv["v"])
+            self.assertAlmostEqual(c[i], np.linalg.norm(rel), places=9)
+        self.assertGreater(c.std(), 0.1)     # varies with the flight speed (the background wind is constant)
+
+
+def _synthetic_fields(q, v, wind, vi_world, rotor_v):
+    """Field dict with the same vectors at every rotor: sensed = wind + v_i - rotor_velocity (simulator)."""
+    fv = {"q": np.asarray(q, float), "v": np.asarray(v, float), "sensed_omega": np.array([0.1, -0.2, 0.3])}
+    for r in range(4):
+        fv[f"rotor_{r}_rotation_spd"] = 300.0 + r
+        fv[f"rotor_{r}_local_wind_velocity"] = np.asarray(wind, float)
+        fv[f"rotor_{r}_velocity"] = np.asarray(rotor_v, float)
+        fv[f"rotor_{r}_sensed_wind_velocity"] = np.asarray(wind, float) + np.asarray(vi_world, float) \
+            - np.asarray(rotor_v, float)
+    return fv
+
+
+class TestBodyFrameFeatures(unittest.TestCase):
+    """Layout q(4) | R^T v(3) | omega(3) | rotor speed(4) | (R^T v_i)_z(4) | unit(R^T(wind - v))(3)."""
+    ROLL90 = np.array([np.cos(np.pi / 4), np.sin(np.pi / 4), 0, 0])    # +90 deg about x: body z -> world -y
+
+    def test_layout_known_attitude(self):
+        f = basis_frame_from_fields(_synthetic_fields(self.ROLL90, v=[0, 2.0, 0], wind=[0, 0, 0],
+                                                      vi_world=[0, -3.0, 0], rotor_v=[0, 2.0, 0]))
+        self.assertEqual(f.shape, (21,))
+        np.testing.assert_allclose(f[0:4], self.ROLL90)
+        np.testing.assert_allclose(f[4:7], [0, 0, -2.0], atol=1e-9)        # R^T v: world +y is body -z
+        np.testing.assert_allclose(f[7:10], [0.1, -0.2, 0.3])
+        np.testing.assert_allclose(f[10:14], [300, 301, 302, 303])
+        np.testing.assert_allclose(f[14:18], [3.0] * 4, atol=1e-9)        # (R^T v_i)_z, world -y is body +z
+        np.testing.assert_allclose(f[18:21], [0, 0, 1.0], atol=1e-6)      # R^T(wind - v) = R^T(0,-2,0) = +z body
+
+    def test_invariant_to_world_yaw_except_q(self):
+        rng = np.random.default_rng(0)
+        q = rng.normal(size=4); q /= np.linalg.norm(q)
+        v, wind, vi, rv = rng.normal(size=(4, 3))
+        f1 = basis_frame_from_fields(_synthetic_fields(q, v, wind, vi, rv))
+        yaw = 0.7; Rz = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+        qz = np.array([np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])
+        w0, x0, y0, z0 = qz; w1, x1, y1, z1 = q                                # q' = qz * q (world yaw applied)
+        q2 = np.array([w0 * w1 - x0 * x1 - y0 * y1 - z0 * z1, w0 * x1 + x0 * w1 + y0 * z1 - z0 * y1,
+                       w0 * y1 - x0 * z1 + y0 * w1 + z0 * x1, w0 * z1 + x0 * y1 - y0 * x1 + z0 * w1])
+        np.testing.assert_allclose(quat_to_R(q2), Rz @ quat_to_R(q), atol=1e-12)
+        f2 = basis_frame_from_fields(_synthetic_fields(q2, Rz @ v, Rz @ wind, Rz @ vi, Rz @ rv))
+        np.testing.assert_allclose(f2[4:], f1[4:], atol=1e-9)             # every body-frame block unchanged
+
+    def test_induced_velocity_ignores_ego_motion(self):
+        # sensed = wind + v_i - rotor_velocity -> v_i block depends on v_i only, not on how fast the drone flies
+        a = basis_frame_from_fields(_synthetic_fields(self.ROLL90, [0, 0, 0], [1, 0, 0], [0, -3.0, 0], [0, 0, 0]))
+        b = basis_frame_from_fields(_synthetic_fields(self.ROLL90, [4, 1, 0], [1, 0, 0], [0, -3.0, 0], [4, 1, 0]))
+        np.testing.assert_allclose(a[14:18], b[14:18], atol=1e-9)
 
 
 def _make_ckpt(path, window=4, K=6, frame_dim=BASIS_FRAME_DIM, width=32, blocks=2):
@@ -262,6 +320,60 @@ class TestEstimatorTorque(unittest.TestCase):
         np.testing.assert_array_equal(est.get_disturbance_force(), np.zeros(3))
 
 
+class TestEstimatorKalman(unittest.TestCase):
+    """Kalman form of the online fit (noise={label: (q, r)}): per-group covariance, bounded P."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.ckpt = os.path.join(self.tmp, "shared.pth")
+        _make_labeled_ckpt(self.ckpt, ("force", "torque"))
+
+    def test_converges_on_linear_target(self):
+        est = WIBAEstimator(self.ckpt, p0=1e3, noise={"force": (0.0, 1e-4), "torque": (0.0, 1e-4)})
+        rng = np.random.default_rng(0)
+        a_true = rng.normal(size=(est.K + 1, 6))
+        errs = []
+        for t in range(400):
+            est.predict(_fields(t))
+            y = est._phi_cur @ a_true
+            errs.append(np.linalg.norm(est.pred - y))
+            est.adapt(y)
+        self.assertLess(np.mean(errs[-20:]), 5e-3)
+
+    def test_matches_scalar_kalman_per_axis(self):
+        """Each output axis is the textbook scalar-measurement Kalman filter on its group's covariance."""
+        noise = {"force": (1e-3, 4.0), "torque": (1e-4, 0.25)}
+        est = WIBAEstimator(self.ckpt, p0=5.0, use_prior=False, noise=noise)
+        d = est.K + 1
+        a_ref = np.zeros((d, 6)); P_ref = {"force": np.eye(d) * 5.0, "torque": np.eye(d) * 5.0}
+        rng = np.random.default_rng(4)
+        for t in range(60):
+            est.predict(_fields(t + 50)); phi = est._phi_cur
+            y = rng.normal(size=6)
+            for name, sl in (("force", slice(0, 3)), ("torque", slice(3, 6))):
+                q, r = noise[name]
+                P = P_ref[name]
+                k = P @ phi / (phi @ P @ phi + r)
+                for ax in range(sl.start, sl.stop):
+                    a_ref[:, ax] = a_ref[:, ax] + k * (y[ax] - phi @ a_ref[:, ax])
+                P_ref[name] = (np.eye(d) - np.outer(k, phi)) @ P + q * np.eye(d)
+            est.adapt(y)
+        np.testing.assert_allclose(est.a, a_ref, atol=1e-9)
+
+    def test_covariance_stays_bounded_without_excitation(self):
+        """RLS with forgetting winds P up when phi does not change; the Kalman form settles."""
+        rls = WIBAEstimator(self.ckpt, lam_ff=0.95, p0=1.0)
+        kf = WIBAEstimator(self.ckpt, p0=1.0, noise={"force": (1e-3, 1.0), "torque": (1e-3, 1.0)})
+        for est in (rls, kf):
+            for _ in range(400):
+                est.step(_fields(0), np.zeros(6))   # the same frame every step: one excited direction only
+        self.assertGreater(np.trace(rls.P), 1e6)
+        self.assertLess(np.trace(kf.P_group["force"]), 10.0)
+
+    def test_noise_must_cover_every_label(self):
+        with self.assertRaises(ValueError):
+            WIBAEstimator(self.ckpt, noise={"force": (1e-3, 1.0)})
+
+
 class TestTrainerVariants(unittest.TestCase):
     """v1 (shared) and v2 (torque) trainer variants end to end on a tiny copy of the training data."""
     @classmethod
@@ -292,9 +404,9 @@ class TestTrainerVariants(unittest.TestCase):
     def test_torque_variant(self):
         est = self._train("torque")
         self.assertEqual(est.labels, ("torque",))
-        self.assertEqual(est.frame_dim, BASIS_FRAME_DIM + 6)
-        fv = _fields(3); fv["omega_dot_body"] = np.ones(3); fv["torque_ctrl_input_prev"] = np.ones(3)
-        est.predict(fv)
+        self.assertEqual(est.frame_dim, BASIS_FRAME_DIM)     # same features as the force basis, no label terms
+        self.assertEqual(est.extra_fields, [])
+        est.predict(_fields(3))
         self.assertEqual(est.get_disturbance_torque().shape, (3,))
 
 
