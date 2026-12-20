@@ -63,9 +63,21 @@ $$
 
 The thrust and torque are those applied during the step that produced the measured $\dot v_k$ and $\dot\Omega_k$, i.e. the previous tick's command. The estimator runs before the controller computes the new command, so the force and the torque terms both lag by one tick. `learning/signal_post_processing.py` rebuilds the same torque label from logged flights.
 
+**Applied wrench (default, `is_measuring_applied_wrench = True`).** The rotors do not deliver the command exactly: they lag it (the CFD simulator's motor is a first-order lag of 0.03 s) and they saturate (a rotor commanded to 0 rad/s, or beyond its range). With the commanded $f_{k-1}, \tau_{k-1}$, that shortfall is counted as disturbance, which the compensation then tries to cancel. The controller therefore subtracts the wrench the rotors apply instead: per rotor, the thrust from the rotor table at the **sensed** rotor speed and that rotor's local wind (the table `step_motor_output` inverts), mixed by the thrust-to-wrench matrix:
+
+$$
+[f_k^{\text{app}}, \tau_k^{\text{app}}] = M\, T(\omega_k^{\text{sensed}}, u_k^{\text{local}}), \qquad
+y_{f,k} = R_k^\top m (\dot v_k + g e_3) - f_k^{\text{app}}, \qquad
+y_{\tau,k} = J\dot\Omega_k + \Omega_k \times J\Omega_k - \tau_k^{\text{app}}
+$$
+
+When the rotors follow the command both forms agree (on CFD logs the table at the commanded speeds reproduces the commanded thrust to 0.15 N RMS). The rotor-table error stays in the measurement, as an aerodynamic disturbance relative to the controller's model. The training labels are still built with the commanded wrench; in the CFD training flights the two differ little (z-force std 7.9 vs 6.0 N in the worst condition).
+
 ## Disturbance estimators (`disturbance_estimator.py`)
 
 All estimators share one adaptive core, `UnitDisturbance`. Each force or torque axis $i$ is modelled as a linear combination of basis functions, $d_i = \phi(x)^\top a_i$, and the coefficients $a_i$ are adapted online. The core is the composite adaptation law of Neural-Fly [2].
+
+`AdaptiveBasisDisturbanceEstimator` holds the six per-axis `UnitDisturbance`s and steps them with a basis its subclass supplies, so `DaimlDisturbanceEstimator` (φ-net), `WIBADisturbanceEstimator` ($[\phi; 1]$) and `BaselineDisturbanceEstimator` ($\phi = 1$) run the same observer and differ only in the basis.
 
 **Continuous time** (Neural-Fly [2], eqs. 8–9):
 
@@ -92,12 +104,12 @@ $$
 | Estimator (`DisturbanceEstimatorChoice`) | Basis $\phi$ | Torque |
 |---|---|---|
 | `BASELINE` (`BaselineDisturbanceEstimator`) | constant, $\phi = 1$: pure adaptive estimation of a constant disturbance | adaptive, $\phi = 1$ |
-| `PURE_DAIML` (`DisturbanceEstimator`) | the learned φ-net of Neural-Fly [2] | v1: one φ-net trained on force + torque; v2: a separate torque φ-net; otherwise the force φ-net reused for torque |
+| `PURE_DAIML` (`DaimlDisturbanceEstimator`) | the learned φ-net of Neural-Fly [2] | v1: one φ-net trained on force + torque; v2: a separate torque φ-net; otherwise the force φ-net reused for torque |
 | `SEQUENCE` (`SequenceNetDisturbanceEstimator`) | prediction from a windowed GRU (see [learning](../learning/README.md)), plus an adaptive residual with $\phi = 1$ | predicted when the network has torque outputs, otherwise adaptive |
-| `WIBA` (`WIBADisturbanceEstimator`), Wind-magnitude-Invariant Bilinear Adaptation | $d = [\phi(x); 1]^\top a$, with $\phi$ the wind-magnitude-free WIBANet and $a$ fitted by recursive least squares (see [learning](../learning/README.md)) | v1: one shared basis; v2: a separate torque basis |
-| `BEMT` (`BemtFittedDisturbanceEstimatorV1`) | BEMT prediction plus a network residual, plus an adaptive residual with $\phi = 1$ | BEMT plus adaptive |
+| `WIBA` (`WIBADisturbanceEstimator`), Wind-magnitude-Invariant Bilinear Adaptation | $d = [\phi(x); 1]^\top a$, with $\phi$ the wind-magnitude-free WIBANet (see [learning](../learning/README.md)). `law="daiml"` (default): $a$ adapted by the law above, labels normalized with the checkpoint's training-label mean and std. `law="wiba"`: WIBA's own fit, recursive least squares from the prior $a_0$ (or its Kalman form with `noise`) | v1: one shared basis; v2: a separate torque basis |
+| `BEMT` (`SimpleNetDisturbanceEstimator`) | BEMT prediction plus a network residual, plus an adaptive residual with $\phi = 1$ | BEMT plus adaptive |
 
-The v2 torque models take $\dot\Omega$ and the previous torque as inputs. Those are exactly the terms of $y_\tau$, so the models learn to reconstruct the current measurement rather than predict it. v1 is the default (see `claude/neural_fly/WORKLOG.md` for the study).
+v1 is the default. A v2 torque model takes the same inputs as the force model, never $\dot\Omega$ or the previous torque: those are exactly the terms of $y_\tau$, so a model given them reconstructs the current measurement instead of predicting it. The first v2 models did and were removed (see `claude/neural_fly/WORKLOG.md`).
 
 ### Torque compensation
 

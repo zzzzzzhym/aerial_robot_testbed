@@ -35,11 +35,12 @@ LOG_FIELDS = ["position", "q", "v", "sensed_omega", "f_ctrl_input", "torque_ctrl
 # the closed-loop estimators of DroneController (same model names as its defaults)
 DEFAULT_ESTIMATORS = {
     "Baseline (adaptive)": lambda: de.BaselineDisturbanceEstimator(DT),
-    "DAIML": lambda: de.DisturbanceEstimator("wind_free_space_training_cfd_daiml", DT),
-    "DAIML v1 (force+torque)": lambda: de.DisturbanceEstimator("wind_free_space_training_cfd_daiml_shared", DT),
+    "DAIML": lambda: de.DaimlDisturbanceEstimator("wind_free_space_training_cfd_daiml", DT),
+    "DAIML v1 (force+torque)": lambda: de.DaimlDisturbanceEstimator("wind_free_space_training_cfd_daiml_shared", DT),
     "GRU + adaptive residual": lambda: de.SequenceNetDisturbanceEstimator(
         "wind_free_space_training_cfd_our_proposal_gru", DT),
     "WIBA v1 (force+torque)": lambda: de.WIBADisturbanceEstimator("wind_free_space_our_proposal_wiba_shared", DT),
+    "WIBA v1, own RLS": lambda: de.WIBADisturbanceEstimator("wind_free_space_our_proposal_wiba_shared", DT, law="wiba"),
 }
 
 
@@ -59,8 +60,7 @@ def load_log(path: str) -> dict:
 
 def field_values(log: dict, i: int) -> dict:
     """Input fields of the sequence / WIBA estimators at row i (same names as the controller passes)."""
-    fields = {"q": log["q"][i], "v": log["v"][i], "sensed_omega": log["sensed_omega"][i],
-              spp.OMEGA_DOT_BODY: log[spp.OMEGA_DOT_BODY][i], spp.TORQUE_CTRL_PREV: log[spp.TORQUE_CTRL_PREV][i]}
+    fields = {"q": log["q"][i], "v": log["v"][i], "sensed_omega": log["sensed_omega"][i]}
     for r in range(4):
         for k in ROTOR_FIELDS:
             v = log[f"rotor_{r}_{k}"][i]
@@ -75,7 +75,7 @@ def replay(estimator, log: dict) -> np.ndarray:
     tracking_error = np.zeros(6)
     for i in range(n):
         measured = log["measured"][i]
-        if isinstance(estimator, de.DisturbanceEstimator):
+        if isinstance(estimator, de.DaimlDisturbanceEstimator):
             spd = np.array([log[f"rotor_{r}_rotation_spd"][i, 0] for r in range(4)])
             estimator.step_disturbance(log["position"][i], log["v"][i], log["q"][i], log["sensed_omega"][i],
                                        log["f_ctrl_input"][i, 2], log["torque_ctrl_input"][i], spd,
