@@ -119,7 +119,7 @@ $$
 \tau_{comp} = -\hat d_\tau
 $$
 
-- **Saturation:** $\tau_{comp}$ is norm-saturated at 3 N m, as the force compensation is at 30 N.
+- **Saturation:** $\tau_{comp}$ is norm-saturated at 5 N m (3 N m until 2026-12-20: in CFD wind of (−9, 0, −1) m/s the pitch moment averages −2.6 N m and exceeds 3 N m 18% of the time, so the old cap clamped the compensation in 21–29% of steps).
 - **Bandwidth and stability:** these come from the estimator itself, i.e. its $R$, $Q$, $\Lambda$ and the composite tracking error $e_\Omega$, the same way as for the force. An earlier version added a 0.3 s first-order low-pass here; it was removed because it bypassed that design. The torque axes still use the force axes' $R$ and $Q$, so their tuning in torque units is open.
 - **Disabling it:** `is_compensating_torque_disturbance = False` zeroes $\tau_{comp}$. Every estimator still runs and logs its torque estimate.
 

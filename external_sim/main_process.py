@@ -13,6 +13,7 @@ import external_sim.flarelive_session as flarelive_session  # external simulatio
 
 
 _NO_WALL_THRESHOLD = 50  # wall distances beyond this (m) are treated as free field
+AIRFRAME_FLUID = True  # False: body actuator surface off and end-effector rod not a FluidBoundary (only the rotors feel the flow)
 
 
 class SimpleMotorModel:
@@ -105,6 +106,9 @@ class P600(simulation.scenario.Dynamics):
         self.main_api.set_property(drone_body, 'position.x', float(init_position[0]+d_clipping_prevention))
         self.main_api.set_property(drone_body, 'position.y', float(init_position[1]))
         self.main_api.set_property(drone_body, 'position.z', float(init_position[2]))
+        if not AIRFRAME_FLUID:
+            self.main_api.set_property(self.main_api.find("p600/visual/actuator_surface"), 'enabled', False)
+            self.main_api.set_property(self.main_api.find("p600/end_effector/rod"), 'use_as', 2 | 4)  # Visual | Collider; FluidBoundary (8) dropped
 
         # wall = self.main_api.find('floor/tracker')
         # self.main_api.set_property(wall, 'plane_origin.x', float(wall_offset))

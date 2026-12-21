@@ -267,5 +267,27 @@ class TestSensedDisturbanceAppliedWrench(unittest.TestCase):
         self.assertLess(shift[0], -1.0)   # downward wind through the disk: the hover model over-predicts thrust
 
 
+
+class TestAccelerationErrorWithDisturbance(unittest.TestCase):
+    """e_a counts the estimated disturbance: when the thrust exactly balances it, e_a and the f_d_dot bias are zero."""
+
+    def test_compensated_steady_wind_gives_zero_acceleration_error(self):
+        controller = DroneController.__new__(DroneController)
+        controller.params = params.P600()
+        controller.max_f_feedback = 30.0
+        controller.max_f_disturb_compensation = 30.0
+        controller._log = MagicMock()
+        controller.e_x, controller.e_v = np.zeros(3), np.zeros(3)
+        d_hat = np.array([-8.0, 0.0, -2.0])           # estimated disturbance force (body = world here)
+        controller.get_selected_disturbance = MagicMock(return_value=(d_hat, np.zeros(3)))
+        sensor_data, ref = DummySensorData(), DummyReference()
+        m, g = controller.params.m, params.Environment.g
+        controller.f = np.array([0.0, 0.0, 0.0]) + (m*g*np.array([0.0, 0.0, 1.0]) - d_hat)  # thrust cancels gravity + d_hat
+        controller.step_desired_force(sensor_data, ref)
+        np.testing.assert_allclose(controller.e_a, np.zeros(3), atol=1e-9)
+        np.testing.assert_allclose(controller.f_d_dot, np.zeros(3), atol=1e-9)
+        np.testing.assert_allclose(controller.f_d, controller.f, atol=1e-9)
+
+
 if __name__ == '__main__':
     unittest.main()

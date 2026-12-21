@@ -115,7 +115,9 @@ class DroneController(simulation.scenario.Controller):
         self.max_f_disturb_compensation = 30.0  # disturbance compensation force saturation
         self.b_2d_norm_min = 1e-3   # minimum norm to avoid singularity
         self.max_torque = 10.0  # maximum torque
-        self.max_torque_disturb_compensation = 3.0  # disturbance compensation torque saturation
+        # disturbance compensation torque saturation; 3.0 until 2026-12-20, which clamped the CFD (-9,0,-1) wind's pitch
+        # moment (mean -2.6 N m, above 3 N m 18 % of the time)
+        self.max_torque_disturb_compensation = 5.0
         # torque compensation is applied like the force compensation: -estimate, saturated, no extra filter.
         # Its bandwidth comes from the estimator (R, Q, lambda and the composite tracking error e_omega).
         self.torque_disturb_compensation = np.array([0.0, 0.0, 0.0])
@@ -389,7 +391,8 @@ class DroneController(simulation.scenario.Controller):
         if np.abs(self.f_d@self.f_d) < 0.0001:
             warnings.warn("DroneController: f_d too close to 0")
             self.f_d = -0.0001*e3_negative    # small upward force direction
-        self.e_a = (sensor_data.pose@self.f + self.params.m*params.Environment.g*e3_negative)/self.params.m - ref.x_d_dot2
+        self.e_a = (sensor_data.pose@self.f + self.params.m*params.Environment.g*e3_negative
+                    - f_disturb_compensation)/self.params.m - ref.x_d_dot2
         if can_plan_jerk:
             self.f_d_dot = (-params.Control.k_x*self.e_v - params.Control.k_v *
                             self.e_a + self.params.m*ref.x_d_dot3)

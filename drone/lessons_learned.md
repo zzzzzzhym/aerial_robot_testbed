@@ -4,7 +4,7 @@ What we learned while flying the Neural-Fly figure-8 in strong wind with the geo
 
 ## 1. Compensating the disturbance torque is necessary
 
-Wind does not only push the vehicle: it also pitches it. Each rotor sees a different local flow, so their forces differ and produce a moment. At wind (−9, 0, −1) m/s the measured pitching moment on the Neural-Fly mock P600 averages about −2.2 N m.
+Wind does not only push the vehicle: it also pitches it. Each rotor sees a different local flow, so their forces differ and produce a moment. For the P600 in the CFD sim, most of the moment turned out to come from the airframe instead (section 3). At wind (−9, 0, −1) m/s the measured pitching moment on the Neural-Fly mock P600 averages about −2.2 N m.
 
 The attitude loop has no integral term. Without torque compensation, it can only resist a constant moment by holding a constant attitude error, with $k_R e_R$ balancing the moment. That tilts the thrust vector, which turns into a horizontal force error and a position error. Compensating the estimated force alone cannot remove it.
 
@@ -23,15 +23,70 @@ Feeding back the torque estimate cuts the steady pitch error by two thirds and t
 
 The measured disturbance torque, $y_\tau = J\dot\Omega + \Omega\times J\Omega - \tau$, uses the *commanded* torque (the previous tick's command, see the [drone README](README.md#measured-disturbance)). Any motor lag or saturation therefore shows up in the estimate as disturbance, and feeding it back closes a loop through the actuators. The force measurement uses the commanded thrust in the same way.
 
-- **Saturation:** the compensation is saturated at 3 N m, as the force compensation is at 30 N.
+- **Saturation:** the compensation is saturated at 5 N m. It was 3 N m, chosen by analogy with the force compensation's 30 N; in CFD wind of (−9, 0, −1) m/s that clamped a real pitch moment (mean −2.6 N m, above 3 N m 18% of the time), so it was raised on 2026-12-20.
 - **No extra low-pass (removed 2026-11-29):** an earlier version passed the compensation through a 0.3 s first-order low-pass. The force path has no such filter: its bandwidth and stability come from the adaptive estimator (R, Q, Λ and the composite tracking error). The torque path should be regulated the same way, so the filter was removed. The torque axes still share the force axes' R and Q; tuning them in torque units is open.
 - **History:** in the in-house simulator, unfiltered compensation had given 0.33–0.91 m position RMSE against 0.19–0.33 m filtered. Its rotor model differs from the controller's lookup table, so those numbers are qualitative. **The CFD results in section 1 and in the root README were flown with the filter and need to be re-flown without it.**
 
 A cleaner measurement would use the torque from the achieved rotor speeds instead of the command. That changes the definition of the measured disturbance and has not been done.
 
-## 3. Open issues
+## 3. P600 in the CFD sim: the airframe, not the rotors, carries most of the wind load
 
-- **About 6° of steady pitch error remains with torque compensation.** Our analysis points to the desired body rate. The controller differentiates the desired force using the acceleration error $e_a$, computed from the commanded thrust only, without the disturbance force. The desired body rate is therefore biased while the wind pushes the vehicle. Not fixed yet.
+At wind (−9, 0, −1) m/s the CFD-based simulator gives the P600 a mean pitch moment of about −2.6 N m and a mean wind force of about (−8.1, 0, −5.8) N. Tracking stays poor after the wind onset (position RMSE 0.14 m after 3 s, attitude error 8.4°) even though the torque compensation is not saturated. Two tests looked for the cause. All three flights use DAIML + BEMT, the 5 N m torque-compensation cap and free space, one flight each.
+
+- **Lowering the rotor hubs changed nothing.** The idea was that rotor drag acts at the hub, 0.243 m above the centre of mass, and makes the moment. With the hubs moved to 0.05 m (in the scene and in the controller's rotor positions), the pitch moment only went from −2.59 to −2.28 N m and tracking did not change. The CFD rotor forces have almost no in-plane component (±0.02 N), so the hub height has nothing to act on. The rotors explain only a small part of the moment: the rear rotors make 0.7–0.85 N less thrust than the lookup table predicts, about −0.3 to −0.4 N m.
+- **Taking the body and the end effector out of the flow made tracking much better.** In the scene, the body feels the flow through `p600/visual/actuator_surface` (enabled), and the end-effector rod through the `FluidBoundary` flag in `use_as`. The `use_as` flags form an integer bitmask: Visual = 2, Collider = 4, FluidBoundary = 8, so the rod's value is 14. The arms, legs and colliders do not interact with the fluid. With the actuator surface disabled and the rod set to Visual | Collider (6), the wind force dropped about 85% and the pitch moment about 75%. Position error after the onset dropped about 3×.
+
+| P600 scene, wind (−9, 0, −1) m/s | Mean wind force x / z [N] | Mean pitch moment [N m] | Position RMSE, whole / 0–3 s / after 3 s [m] | Attitude error RMSE, after 3 s [deg] |
+|---|---|---|---|---|
+| As is | −8.1 / −5.8 | −2.59 | 0.221 / 0.358 / 0.143 | 8.4 |
+| Rotor hubs lowered to 0.05 m | −8.6 / −7.5 | −2.28 | 0.222 / 0.358 / 0.147 | 8.2 |
+| Body and end effector out of the flow | −1.4 / −0.9 | −0.66 | 0.116 / 0.204 / 0.050 | 3.4 |
+
+Force and moment are means of the measured disturbance after 3 s.
+
+![P600 trajectory tracking: as is, hubs lowered, body and end effector out of the flow](readme_assets/images/p600_cfd_airframe_fluid_tracking.png)
+
+![P600 measured pitch moment and wind force for the same three flights](readme_assets/images/p600_cfd_airframe_fluid_load.png)
+
+So for the P600 in the CFD sim, most of the wind load comes from the airframe aerodynamics. The rotor model, and so the BEMT allocation, cannot remove that load. The estimator has to. The body and the rod were not tested separately. Most of the tracking loss from that load, however, came from a controller bug rather than from the load itself (section 4).
+
+`external_sim/main_process.py` has a switch `AIRFRAME_FLUID` (default `True`, scene unchanged); `False` disables both. The flights, scripts and logs are in `claude/cfd_sim_env_setup/` (WORKLOG, `task8_slides/compare_airframe.py`, `plot_airframe.py`); the logs are `data/runs/20261220_165325_s8_daiml_bemt_cap5_w-9,0,-1_free.csv`, `20261220_173205_s8_hub005_daiml_bemt_w-9,0,-1_free.csv` and `20261221_001058_s8_noair_daiml_bemt_w-9,0,-1_free.csv`. The hub-lowering code was removed after the test.
+
+## 4. Count the estimated disturbance in the acceleration error
+
+The geometric controller needs the derivatives of the desired force, $\dot f_d$ and $\ddot f_d$, for the desired body rate $\omega_d$ and angular acceleration $\dot\omega_d$. It gets them analytically, replacing the acceleration error $\dot e_v$ with a prediction $e_a$ from the forces it knows:
+
+$$\dot f_d = -k_x e_v - k_v e_a + m\dddot x_d, \qquad \ddot f_d = -k_x e_a - k_v e_j + m x_d^{(4)}$$
+
+Until 2026-12-21, $e_a = (Rf + mg(-e_3))/m - \ddot x_d$ counted the thrust and gravity but not the disturbance. The thrust contains the compensation $-\hat d$, so in steady wind $e_a \approx -\hat d/m$ although the vehicle is not accelerating. At CFD wind (−9, 0, −1) m/s on the P600, $e_a$ averaged (3.0, 0, 1.1) m/s², which put a false pitch rate of about 0.45 rad/s into $\omega_d$. The attitude loop then settled where the rate and attitude terms cancel ($k_\Omega e_\Omega \approx +1.07$ N m against $k_R e_R \approx -1.18$ N m), holding a steady pitch error of about −7.7°. That tilts about 37 N of thrust and causes the position error. The torque compensation was not the problem: only −0.12 N m of pitch moment was left after it.
+
+The fix (`drone/controller.py`, `step_desired_force`) counts the estimated disturbance:
+
+$$e_a = \frac{Rf + mg(-e_3) + \hat d}{m} - \ddot x_d$$
+
+using the compensation as applied (after its saturation). It does not change $f_d$ or the compensation, only $\omega_d$ and $\dot\omega_d$. With no estimate it reduces to the old formula. The derivative of the compensation itself, $-\tfrac{d}{dt}(R\hat d_b)$, is still left out of $\dot f_d$: its $\dot{\hat d}$ part is as noisy as the estimate, and the usual choice is to treat $\hat d$ as quasi-static there.
+
+DAIML + BEMT, wind (−9, 0, −1) m/s, the P600 scene as is (airframe in the flow), one flight each:
+
+| Controller | Position RMSE, whole / 0–3 s / after 3 s [m] | Attitude error RMSE, after 3 s [deg] | Mean pitch error [deg] | Mean $e_a$, x / z [m/s²] |
+|---|---|---|---|---|
+| Old $e_a$ | 0.221 / 0.358 / 0.143 | 8.4 | −7.7 | 3.0 / 1.1 |
+| $e_a$ with $\hat d$ | 0.164 / 0.295 / 0.071 | 4.5 | −0.8 | −0.14 / 0.04 |
+| Old $e_a$, body and end effector out of the flow (section 3) | 0.116 / 0.204 / 0.050 | 3.4 | −1.9 | 0.39 / 0.35 |
+
+The wind force and moment are the same with and without the fix (−8.1 N, −2.57 N m). The steady pitch error is gone, and the error after the onset halves. The flight with the airframe out of the flow is still a little better, because the estimator then has a much smaller, steadier load to track.
+
+![e_a fix: trajectory tracking](readme_assets/images/p600_cfd_ea_fix_tracking.png)
+
+![e_a fix: position error, pitch moment and wind force](readme_assets/images/p600_cfd_ea_fix_load.png)
+
+The fixed run was stopped by the CFD solver at 11.93 s ("Fluid coupling region is invalid"); its last logged position is garbage and is cut from the plot. Unit test: `TestAccelerationErrorWithDisturbance` in `drone/test/controller_test.py`. Log: `data/runs/20261221_011527_s8_ea_daiml_bemt_w-9,0,-1_free.csv`; analysis in `claude/cfd_sim_env_setup/` (WORKLOG, `task8_slides/attitude_budget.py`, `plot_airframe.py ea_fix`).
+
+**Results flown before 2026-12-21 used the old $e_a$**, including section 1, section 3 and the task step 8 comparisons (DAIML + BEMT, DAIML without BEMT, WIBA). They need to be re-flown.
+
+## 5. Open issues
+
+- **The steady pitch error from the desired body rate (resolved 2026-12-21).** About 6–8° of steady pitch error remained with torque compensation, because $e_a$ left out the disturbance force and biased the desired body rate. Fixed in section 4.
 - **The position loop is underdamped.** With $k_x = 32$ and $k_v = 5.6$, the position loop has a natural frequency of ~3.3 rad/s and damping ratio of ~0.28 (linearized at hover). Raising $k_v$ to ~13.7 (P600) or ~17.4 (mock vehicle) gives a damping ratio of 0.7 without changing the attitude loop.
 - **Don't raise the attitude gains yet.** The roll/pitch loop is overdamped (damping ratio ~1.8, poles near −3.7 and −54 rad/s). Stiffer attitude gains look attractive, but with a 50 ms motor lag they push roll/pitch close to instability. The motor dynamics need to be identified first.
 - **The lookup table range stopped below the test wind (resolved 2026-11-29).** The BEMT table `p600_single_rotor_after_bemt_fit` used to stop at 7 m/s wind. At 9 m/s the rotor-speed inversion clipped the wind, and the missing thrust (~2 N per rotor in one run) went into the disturbance estimate instead. It also had thrust drops and negative drag from a non-converged inflow solve. The table now covers 0–15 m/s with a converged solve (see [inflow_model](../inflow_model/README.md)), and the controller, the in-house simulator and the label post-processing use it. Flights, labels and models produced before that date used the old table and should be re-checked.
