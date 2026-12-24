@@ -1,0 +1,82 @@
+import unittest
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+
+import external_sim.cfd_scenarios as cs
+
+
+class TestFans(unittest.TestCase):
+    def test_throttle_follows_the_schedule(self):
+        fans = cs.Fans([(4.0, 0.0, 1.5708)], [(7.0, 0.0), (4.0, 0.6)])
+        self.assertEqual(fans.schedule, [(4.0, 0.6), (7.0, 0.0)])
+        self.assertEqual([fans.throttle(t) for t in (0.0, 3.99, 4.0, 6.5, 7.0, 11.0)], [0.0, 0.0, 0.6, 0.6, 0.0, 0.0])
+
+    def test_fans_are_added_before_start_and_driven_with_the_rotor_inputs(self):
+        class FakeP600:
+            def configure_sim_environment(self, *a): self.configured = True
+            def resolve_io_handles(self): self.resolved = True
+            def set_motor_throttles(self, speeds): return {"m0": 0.1}
+        api = MagicMock(); api.find.side_effect = lambda path: f"h:{path}"
+        api.ws.clone_object.side_effect = ["fanh0", "fanh1"]
+        cs.install_fans(cs.Fans([(4.0, 0.2, 1.5708), (4.0, -0.3, 1.5708)], [(0.02, 0.6)]), FakeP600)
+        d = FakeP600(); d.main_api = api; d.dt = 0.01
+        d.configure_sim_environment(None, None, None)
+        self.assertEqual([c.args for c in api.ws.clone_object.call_args_list], [("h:p600/fr", None)] * 2)
+        for h, name, z in (("fanh0", "fan0", 0.2), ("fanh1", "fan1", -0.3)):
+            props = {c.args[1]: c.args[2] for c in api.set_property.call_args_list if c.args[0] == h}
+            self.assertEqual((props["name"], props["position.x"], props["position.z"], props["rotation.y"]),
+                             (name, 4.0, z, 1.5708))
+        d.resolve_io_handles()
+        self.assertEqual(d.fan_motors, ["h:fan0/motor", "h:fan1/motor"])
+        d.i = 1; self.assertEqual(d.set_motor_throttles(None), {"m0": 0.1, "h:fan0/motor": 0.0, "h:fan1/motor": 0.0})
+        d.i = 2; self.assertEqual(d.set_motor_throttles(None), {"m0": 0.1, "h:fan0/motor": 0.6, "h:fan1/motor": 0.6})
+
+
+class TestSetUp(unittest.TestCase):
+    def set_up(self, scenario, estimator, output_prior=300.0):
+        sim = MagicMock()
+        with patch.object(cs.manager, "Manager", return_value=sim), \
+                patch.object(cs.de, "WIBADisturbanceEstimator") as wiba, \
+                patch.object(cs.de, "DaimlDisturbanceEstimator") as daiml, \
+                patch.object(cs, "install_fans") as install, \
+                patch.object(cs.drone.disturbance_model, "WindEffectNearWall") as wind:
+            out = cs.set_up(scenario, estimator, "m", output_prior)
+        self.wind = wind.call_args.kwargs
+        return sim, out[1], wiba, daiml, install
+
+    def test_wall_scene_trajectory_and_wind(self):
+        sim, *_ = self.set_up("wall", "daiml")
+        kw = sim.set_up.call_args.kwargs
+        self.assertEqual(kw["dynamics"], "cfd_wall_contact")
+        self.assertEqual(kw["trajectory"].x_offset, 0.5)
+        np.testing.assert_array_equal(self.wind["wall_origin"], [-0.5, 0.0, 0.0])
+        np.testing.assert_array_equal(self.wind["u_free"], [-7.0, 0.0, -1.0])
+
+    def test_free_scene_has_no_wall_and_no_fans(self):
+        sim, _, _, _, install = self.set_up("free", "wiba")
+        self.assertLess(self.wind["wall_origin"][0], -10)
+        np.testing.assert_array_equal(self.wind["u_free"], [-3.0, 0.0, 0.0])
+        install.assert_not_called()
+
+    def test_fan_scene_installs_the_fans(self):
+        *_, install = self.set_up("fan_gust", "wiba")
+        fans = install.call_args.args[0]
+        self.assertEqual(fans.mounts, cs.FAN_MOUNTS)
+        self.assertEqual([fans.throttle(t) for t in (3.9, 5.0, 7.0, 9.0, 11.5)], [0.0, 0.9, 0.0, 0.9, 0.0])
+
+    def test_estimator_is_selected_with_the_output_space_observer(self):
+        sim, est, wiba, daiml, _ = self.set_up("free", "wiba")
+        ctrl = sim.scenario.controller
+        self.assertIs(est, wiba.return_value)
+        self.assertIs(ctrl.wiba_disturbance_estimator, est)
+        self.assertEqual(ctrl.disturbance_estimator_choice, cs.drone.controller.DisturbanceEstimatorChoice.WIBA)
+        est.use_output_space_observer.assert_called_once_with(300.0)
+        self.assertTrue(ctrl.is_measuring_applied_wrench)
+        sim, est, wiba, daiml, _ = self.set_up("free", "daiml", output_prior=0)
+        self.assertIs(est, daiml.return_value)
+        est.use_output_space_observer.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

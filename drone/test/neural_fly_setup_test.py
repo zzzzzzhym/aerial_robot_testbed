@@ -76,6 +76,15 @@ class TestNeuralFlyFigure8(unittest.TestCase):
         self.assertAlmostEqual(traj.get_total_time(), 7*2*np.pi)
         self.assertAlmostEqual(traj.get_eval_start_time(), 2*np.pi)
 
+    def test_x_offset_moves_position_only(self):
+        ref, shifted = trajectory.NeuralFlyFigure8(), trajectory.NeuralFlyFigure8(x_offset=0.5)
+        np.testing.assert_array_almost_equal(shifted.init_x, ref.init_x + [0.5, 0.0, 0.0])
+        for t in (0.0, 1.3, 5.0):
+            ref.step_reference_state(t); shifted.step_reference_state(t)
+            np.testing.assert_array_almost_equal(shifted.x_d, ref.x_d + [0.5, 0.0, 0.0])
+            for a, b in ((shifted.v_d, ref.v_d), (shifted.x_d_dot2, ref.x_d_dot2), (shifted.x_d_dot4, ref.x_d_dot4)):
+                np.testing.assert_array_equal(a, b)
+
 
 if __name__ == '__main__':
     unittest.main()
