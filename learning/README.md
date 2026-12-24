@@ -85,6 +85,8 @@ $$
 d = [\phi(x_{k-9:k}); 1]^\top a, \qquad a \in \mathbb{R}^{(K+1)\times n_{out}}
 $$
 
+$K = 3$ learned functions by default, so $\phi$ has 4 entries, as many as DAIML's (3 learned + bias). Trained with $K = 16$, the 17-entry basis flew no better in CFD at the same adaptive gain, and under the per-coefficient observer it ran 2.5–3× DAIML's adaptive gain ([drone README: output-space observer](../drone/README.md)).
+
 #### Training: a throw-away wind network instead of condition classification
 
 ```mermaid

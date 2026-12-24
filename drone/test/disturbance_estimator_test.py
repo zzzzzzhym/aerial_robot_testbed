@@ -230,5 +230,91 @@ class TestAdaptiveBasisLaw(unittest.TestCase):
         self.assertFalse(issubclass(de.WIBADisturbanceEstimator, de.BaselineDisturbanceEstimator))
 
 
+class LinearBasisEstimator(de.AdaptiveBasisDisturbanceEstimator):
+    """Shared observer on a fixed linear basis phi = B x (same basis for force and torque)."""
+    def __init__(self, B):
+        super().__init__(0.01, B.shape[0], B.shape[0])
+        self.B = B
+
+    def step(self, x, y, s, transform=None):
+        k = np.atleast_2d(self.B @ x)
+        k = k if transform is None else k @ transform.T
+        self.step_axes(k, k, y, s)
+
+
+class TestOutputSpaceObserver(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(0)
+        self.X = rng.normal(size=(4000, 3)) * [1.0, 0.1, 5.0] + [2.0, 0, 0]
+
+    def test_whitening_gives_identity_second_moment(self):
+        Phi = self.X @ np.array([[3.0, 0, 1], [0, 0.2, 0], [1, 1, 40]]).T
+        W, eig = de.basis_whitening(Phi)
+        Pw = Phi @ W.T
+        np.testing.assert_allclose(Pw.T @ Pw / len(Pw), np.eye(3), atol=1e-9)
+        self.assertEqual(len(eig), 3)
+
+    def test_output_space_prior_is_the_same_for_any_basis_scale_dimension_and_rank(self):
+        """E_train[phi_w^T P0 phi_w] = p_out and E_train[phi_w^T Q phi_w] = q_out, also for a rank-deficient basis
+        (5 functions of 3 inputs: 2 null directions get zero rows and no gain)."""
+        p_out, q_out = 50.0, 500.0
+        for B in (np.eye(3) * 30.0, np.array([[0.1, 0, 0], [0, 2.0, 0], [0, 0, 0.3], [1, 1, 1], [0.5, -1, 2]])):
+            Phi = self.X @ B.T
+            W, _ = de.basis_whitening(Phi)
+            self.assertEqual(int(np.sum(np.any(W != 0, axis=1))), 3)
+            est = LinearBasisEstimator(B)
+            est.set_output_space_observer(W, p_out, q_out)
+            Pw = Phi @ W.T
+            for unit in est.axes:
+                self.assertAlmostEqual(np.mean(np.einsum("ni,ij,nj->n", Pw, unit.p_cov, Pw)), p_out, places=6)
+                self.assertAlmostEqual(np.mean(np.einsum("ni,ij,nj->n", Pw, unit.q, Pw)), q_out, places=6)
+
+    def test_step_whitens_the_kernel_and_records_the_realized_gain(self):
+        B = np.diag([30.0, 0.5, 2.0])
+        W, _ = de.basis_whitening(self.X @ B.T)
+        est, ref = LinearBasisEstimator(B), LinearBasisEstimator(B)
+        est.set_output_space_observer(W, 30.0, 300.0)
+        for unit in ref.axes:
+            unit.p_cov, unit.q = np.eye(3) * 10.0, np.eye(3) * 100.0
+        x, y, s = self.X[0], np.arange(6.0), np.ones(6) * 0.1
+        k = np.atleast_2d(B @ x) @ W.T
+        g = float(k @ (np.eye(3) * 10.0) @ k.T)
+        est.step(x, y, s); ref.step(x, y, s, transform=W)
+        np.testing.assert_allclose(est.realized_gain, [(g, g / (g + 20.0), g / est.f_x.scale)])
+        np.testing.assert_allclose(est.get_disturbance_force(), ref.get_disturbance_force(), rtol=1e-12)
+        np.testing.assert_allclose(est.get_disturbance_torque(), ref.get_disturbance_torque(), rtol=1e-12)
+
+    def test_whitening_alone_does_not_change_the_estimate(self):
+        """With P0 and Q transformed along (a_w = W^-T a), an invertible change of basis leaves the estimate history
+        unchanged: only the output-space P0 and Q (the observer setting) change the behaviour."""
+        B = np.diag([30.0, 0.5, 2.0])
+        W, _ = de.basis_whitening(self.X @ B.T)
+        a, b = LinearBasisEstimator(B), LinearBasisEstimator(B)
+        Winv = np.linalg.inv(W)
+        for u in b.axes:
+            u.p_cov = Winv.T @ Winv; u.q = Winv.T @ Winv
+        for u in a.axes + b.axes:
+            u.lambda_reg = np.zeros((3, 3))
+        rng = np.random.default_rng(1)
+        for x in self.X[:200]:
+            y, s = rng.normal(size=6), rng.normal(size=6) * 0.1
+            a.step(x, y, s); b.step(x, y, s, transform=W)
+        np.testing.assert_allclose(b.get_disturbance_force(), a.get_disturbance_force(), rtol=1e-6, atol=1e-8)
+
+    def test_dimension_mismatch_rejected(self):
+        with self.assertRaises(ValueError):
+            LinearBasisEstimator(np.eye(3)).set_output_space_observer(np.eye(4), 1.0, 1.0)
+
+    def test_saved_whitening_is_loaded_by_model_name(self):
+        est = LinearBasisEstimator(np.eye(3)); est.model_name = "m"
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m_whitening.npz")
+            np.savez(path, W=np.eye(3) * 2.0)
+            with patch.object(de, "whitening_path", return_value=path):
+                est.use_output_space_observer(30.0)
+        np.testing.assert_allclose(est.whitening_force, np.eye(3) * 2.0)
+        np.testing.assert_allclose(est.f_x.q, np.eye(3) * 10.0)
+
+
 if __name__ == '__main__':
     unittest.main()

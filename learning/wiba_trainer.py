@@ -42,7 +42,10 @@ from learning.wiba_model import WIBANet, BASIS_FRAME_DIM, quat_to_R, relative_wi
 
 torch.set_default_dtype(torch.float32)
 
-WINDOW, K, WIDTH, BLOCKS = 10, 16, 256, 3
+# K = 3 learned functions (+ the constant = 4, as DAIML's 3 + bias): at the same adaptive gain (output-space observer)
+# K = 16 flew no better in CFD free space and fan gusts, and with 17 coefficients the same per-coefficient observer
+# setting gave 2.5-3x DAIML's adaptive gain (claude/cfd_sim_env_setup/WORKLOG.md 9.5-9.7).
+WINDOW, K, WIDTH, BLOCKS = 10, 3, 256, 3
 GRU_HIDDEN, GRU_LAYERS = 220, 2   # basis="gru": 2 x 220 matches the 3 x 256 ResMLP in size (~0.455 M params, 21-dim frames)
 VAL_FRAC = 0.15
 DEV = torch.device("cpu")

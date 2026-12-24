@@ -131,6 +131,27 @@ def assemble_input(io_input: dict, field_values: dict) -> np.ndarray:
     return np.concatenate(cols)
 
 
+WHITENING_EIG_FLOOR = 1e-9     # basis directions with E[phi phi^T] eigenvalue below this * mean eigenvalue are null
+
+
+def basis_whitening(phi_rows: np.ndarray, eig_floor: float = WHITENING_EIG_FLOOR) -> tuple[np.ndarray, np.ndarray]:
+    """Whitening W (K x K) of a basis from its rows phi_t (N x K) on the training data: W M W^T = I_r for the second
+    moment M = E[phi phi^T] = U Lambda U^T of rank r, i.e. W = Lambda^-1/2 U^T on the r directions with eigenvalue above
+    eig_floor * mean eigenvalue and zero rows for the null directions (no basis signal on the training data, so no gain).
+    Returns (W, eigenvalues of M)."""
+    phi_rows = np.asarray(phi_rows, float)
+    lam, U = np.linalg.eigh(phi_rows.T @ phi_rows / len(phi_rows))
+    keep = lam > eig_floor * lam.mean()
+    W = np.zeros_like(U)
+    W[keep] = (U[:, keep] / np.sqrt(lam[keep])).T
+    return W, lam
+
+
+def whitening_path(model_name: str) -> str:
+    """learning/model/<model_name>_whitening.npz (written by learning/basis_whitening.py)."""
+    return common_utils.file_manager.find_path_to_folder(["learning", "model", model_name + "_whitening.npz"])
+
+
 class AdaptiveBasisDisturbanceEstimator:
     """Basis x adaptive coefficients, per axis: d_j = phi_j(x)^T a_j for j = f_x, f_y, f_z, tq_x, tq_y, tq_z.
 
@@ -138,8 +159,19 @@ class AdaptiveBasisDisturbanceEstimator:
     are adapted online by UnitDisturbance, the composite adaptation law of Neural-Fly (Kalman form with process noise q,
     measurement noise r, damping lambda, and the tracking-error term P phi s dt), on the label normalized as
     (d - mean_j) * scale_j. Every subclass therefore runs the SAME observer; only the basis differs.
+
+    Output-space observer (use_output_space_observer): with the default per-coefficient P0 = Q = I, what acts on the
+    estimate d = phi^T a (prior variance phi^T P phi, tracking-error gain phi^T P phi / scale) grows with |phi|^2, the
+    basis dimension and the basis correlations, all arbitrary products of training, so two bases run with different
+    adaptive gains. The output-space observer whitens the basis on its training data (phi_w = W phi,
+    E_train[phi_w phi_w^T] = I_r) and sets P0 = (p_out / r) I, Q = (q_out / r) I, so E_train[phi_w^T P0 phi_w] = p_out
+    and E_train[phi_w^T Q phi_w] = q_out for every basis. The observer law, R, lambda and the label normalization are
+    unchanged, and phi^T a is the same function class (a linear change of basis). The realized gain is recorded every
+    step in realized_gain.
     """
     AXES = ("f_x", "f_y", "f_z", "tq_x", "tq_y", "tq_z")
+    whitening_force = None          # W of the force basis (output-space observer); None: per-coefficient observer
+    whitening_torque = None
 
     def __init__(self, dt: float, num_force_kernels: int, num_torque_kernels: int,
                  mean=np.zeros(6), scale=np.ones(6)) -> None:
@@ -154,9 +186,39 @@ class AdaptiveBasisDisturbanceEstimator:
     def axes(self) -> list:
         return [getattr(self, name) for name in self.AXES]
 
+    def set_output_space_observer(self, whitening_force: np.ndarray, p_out: float, q_out: float,
+                                  whitening_torque: np.ndarray = None) -> None:
+        """Whiten the basis with W (from basis_whitening on the training data) and set P0 = (p_out / r) I and
+        Q = (q_out / r) I on every axis (r: number of non-null whitened directions). whitening_torque: W of a separate
+        torque basis; by default the torque axes use whitening_force (shared basis)."""
+        whitening_torque = whitening_force if whitening_torque is None else whitening_torque
+        for j, unit in enumerate(self.axes):
+            W = np.asarray(whitening_force if j < 3 else whitening_torque, float)
+            if W.shape != (unit.a_hat.shape[0],) * 2:
+                raise ValueError(f"{self.AXES[j]}: whitening {W.shape} does not match {unit.a_hat.shape[0]} coefficients")
+            r = int(np.sum(np.any(W != 0, axis=1)))
+            unit.p_cov, unit.q = np.eye(len(W)) * (p_out / r), np.eye(len(W)) * (q_out / r)
+        self.whitening_force, self.whitening_torque = np.asarray(whitening_force, float), np.asarray(whitening_torque, float)
+        self.realized_gain = []
+
+    def use_output_space_observer(self, p_out: float, q_out: float = None) -> None:
+        """set_output_space_observer with the whitening saved for this model (learning/model/<model>_whitening.npz,
+        learning/basis_whitening.py); q_out defaults to p_out."""
+        z = np.load(whitening_path(self.model_name))
+        self.set_output_space_observer(z["W"], p_out, p_out if q_out is None else q_out,
+                                       z["W_torque"] if "W_torque" in z.files else None)
+
     def step_axes(self, kernel_force: np.ndarray, kernel_torque: np.ndarray, measured_disturbance: np.ndarray,
                   tracking_error: np.ndarray) -> None:
-        """One adaptation step of all six axes (update with this tick's measurement, then report)."""
+        """One adaptation step of all six axes (update with this tick's measurement, then report). With the
+        output-space observer the kernels are whitened first and the f_x gain before the update is appended to
+        realized_gain: (g, Kalman fraction g / (g + r), tracking-error gain g / scale [N per (m/s) s]),
+        g = phi_w^T P phi_w."""
+        if self.whitening_force is not None:
+            kernel_force = np.atleast_2d(kernel_force) @ self.whitening_force.T
+            kernel_torque = np.atleast_2d(kernel_torque) @ self.whitening_torque.T
+            g = float(kernel_force @ self.f_x.p_cov @ kernel_force.T)
+            self.realized_gain.append((g, g / (g + float(self.f_x.r[0, 0])), g / self.f_x.scale))
         for j, unit in enumerate(self.axes):
             unit.step_estimator(kernel_force if j < 3 else kernel_torque, measured_disturbance[j], tracking_error[j])
 
@@ -179,6 +241,7 @@ class DaimlDisturbanceEstimator(AdaptiveBasisDisturbanceEstimator):
     Inputs are assembled by field name from the schema saved with each model.
     """
     def __init__(self, model_name: str, dt: float, torque_model_name: str = None) -> None:
+        self.model_name = model_name
         self.phi, h = model.load_daiml_model(model_name)
         self.phi.eval()
         self.io_fields = model.load_daiml_io_fields(model_name)
@@ -428,6 +491,7 @@ class WIBADisturbanceEstimator(AdaptiveBasisDisturbanceEstimator):
         if law not in self.LAWS:
             raise ValueError(f"law must be one of {self.LAWS}, got {law!r}")
         self.law = law
+        self.model_name = model_name
         self.estimator = wiba_model.WIBAEstimator(self._ckpt_path(model_name), lam_ff=lam_ff, p0=p0,
                                                   add_torque_on_basis=torque_model_name is None and law == "wiba",
                                                   noise=self._noise_for(noise, model_name, torque_model_name))
@@ -456,6 +520,11 @@ class WIBADisturbanceEstimator(AdaptiveBasisDisturbanceEstimator):
                 mean[axes] = est.label_mean[sl]
                 scale[axes] = 1.0 / est.label_std[sl]
         return mean, scale
+
+    def set_output_space_observer(self, *args, **kwargs) -> None:
+        if self.law != "daiml":
+            raise ValueError('the output-space observer applies to law "daiml" (the shared observer) only')
+        super().set_output_space_observer(*args, **kwargs)
 
     @staticmethod
     def _noise_for(noise, model_name, torque_model_name):

@@ -101,6 +101,17 @@ $$
 - **Composite tracking error $s$:** $R^\top e_v$ for the force axes (the velocity error rotated into the body frame, where the force is estimated) and $e_\Omega$ for the torque axes. The torque part is used only while torque compensation is on; otherwise it is 0.
 - **Normalization:** labels are normalized with the trained label mean and scale before adaptation.
 
+#### Output-space observer (equal adaptive gains across bases)
+
+With the default $P_0 = Q = I$ per coefficient, what acts on the estimate $d = \phi^\top a$ is the output-space part: the prior variance $g = \phi^\top P \phi$, the Kalman fraction $g/(g+R)$ and the tracking-error gain $g/\text{scale}$. These grow with $|\phi|^2$, with the basis dimension and with the basis correlations, all arbitrary products of training. In CFD flights the 17-entry WIBA basis ran 2.5–3× the adaptive gain of DAIML's 4-entry basis. Tracking error falls steadily with gain, so the comparison measured the gain, not the basis.
+
+`use_output_space_observer(p_out, q_out)` makes the gain a setting:
+
+1. Whiten the basis on its training data: $\phi_w = W\phi$ with $E_\text{train}[\phi_w\phi_w^\top] = I_r$. Directions with no signal in training get zero rows (`basis_whitening`).
+2. Set $P_0 = (p_\text{out}/r)\,I$ and $Q = (q_\text{out}/r)\,I$, so $E_\text{train}[\phi_w^\top P_0\phi_w] = p_\text{out}$ for every basis.
+
+The law, $R$, $\Lambda$ and the label normalization stay as they are, and $\phi^\top a$ covers the same functions (a linear change of basis). $W$ comes from `learning/basis_whitening.py` and is saved as `learning/model/<model>_whitening.npz`. The realized gain of $f_x$ is recorded every step in `realized_gain`, so equal gains are checked in flight and not only in expectation. With DAIML (4 entries) and the 4-entry WIBA, the same $p_\text{out}$ gives the same realized gain, about 27 N/(m/s)·s at $p_\text{out} = q_\text{out} = 300$ in CFD free space. Off by default: $P_0 = Q = I$, as before.
+
 | Estimator (`DisturbanceEstimatorChoice`) | Basis $\phi$ | Torque |
 |---|---|---|
 | `BASELINE` (`BaselineDisturbanceEstimator`) | constant, $\phi = 1$: pure adaptive estimation of a constant disturbance | adaptive, $\phi = 1$ |
