@@ -98,7 +98,7 @@ P_{k+1} &= (I - K_k\phi_k^\top) P_k (I - K_k\phi_k^\top)^\top + K_k R K_k^\top +
 \end{aligned}
 $$
 
-- **Composite tracking error $s$:** $e_v$ for the force axes and $e_\Omega$ for the torque axes. The torque part is used only while torque compensation is on; otherwise it is 0.
+- **Composite tracking error $s$:** $R^\top e_v$ for the force axes (the velocity error rotated into the body frame, where the force is estimated) and $e_\Omega$ for the torque axes. The torque part is used only while torque compensation is on; otherwise it is 0.
 - **Normalization:** labels are normalized with the trained label mean and scale before adaptation.
 
 | Estimator (`DisturbanceEstimatorChoice`) | Basis $\phi$ | Torque |

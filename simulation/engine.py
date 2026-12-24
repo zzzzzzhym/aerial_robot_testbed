@@ -25,17 +25,15 @@ class Engine:
         self.ani = None # for animation
 
     def step_simulation(self, t: float, logger: sim_logger.Logger):
-        t_controller = t
         for i in range(self.cl_ratio):
-            t_controller += i*self.dt_controller
+            t_controller = t + i*self.dt_controller
             self.scenario.trajectory.step_reference_state(self.t)
-            t_dynamics = t_controller
-            sensor_data = self.scenario.sensor.get_sensor_data(self.scenario.dynamics.get_dynamics_output(), t)
+            sensor_data = self.scenario.sensor.get_sensor_data(self.scenario.dynamics.get_dynamics_output(), t_controller)
             self.scenario.controller.step(
                 sensor_data,
                 self.scenario.trajectory)
             for j in range(self.dc_ratio):
-                t_dynamics += j*self.dt_dynamics
+                t_dynamics = t_controller + j*self.dt_dynamics
                 self.scenario.dynamics.step(
                     t_dynamics,
                     self.scenario.controller.get_control_output()

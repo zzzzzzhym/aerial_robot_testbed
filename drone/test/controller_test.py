@@ -139,6 +139,7 @@ class TestTorqueDisturbanceCompensation(unittest.TestCase):
             estimator.get_disturbance_torque.return_value = np.zeros(3)
             setattr(controller, name, estimator)
         sensor_data = MagicMock()
+        sensor_data.pose = np.eye(3)
         sensor_data.omega_dot = np.array([5.0, 6.0, 7.0])
         sensor_data.rotors.rotors = [MagicMock(rotation_speed=100.0 + i) for i in range(4)]
         return controller, sensor_data
@@ -157,6 +158,17 @@ class TestTorqueDisturbanceCompensation(unittest.TestCase):
             self.assertEqual(getattr(controller, name).step_disturbance.call_count, 2)   # still run when off
         np.testing.assert_array_equal(
             controller.baseline_disturbance_estimator.step_disturbance.call_args.args[-1], [1.0, 2.0, 3.0, 0, 0, 0])
+
+    def test_velocity_error_in_composite_term_is_in_body_frame(self):
+        """The force estimate is body-frame, so the composite term gets R^T e_v (e_v is world-frame)."""
+        controller, sensor_data = self.make_controller_with_mock_estimators()
+        c, s = np.cos(0.5), np.sin(0.5)
+        sensor_data.pose = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])   # pitched 0.5 rad
+        controller.step_disturbance_estimator(sensor_data)
+        expected = np.hstack((sensor_data.pose.T @ controller.e_v, controller.e_omega))
+        for name in ["baseline_disturbance_estimator", "wiba_disturbance_estimator"]:
+            np.testing.assert_allclose(getattr(controller, name).step_disturbance.call_args.args[-1], expected)
+        np.testing.assert_allclose(controller.disturbance_estimator.step_disturbance.call_args.args[8], expected)
 
     def test_sensed_torque_logged_and_daiml_gets_omega_dot(self):
         controller, sensor_data = self.make_controller_with_mock_estimators()

@@ -194,7 +194,9 @@ class DroneController(simulation.scenario.Controller):
         # composite tracking error: e_v for force; e_omega (previous step) for torque, only when the
         # torque estimate is fed back (otherwise the torque axes adapt on the measurement alone)
         e_omega = self.e_omega if self.is_compensating_torque_disturbance else np.zeros(3)
-        tracking_error = np.hstack((self.e_v, e_omega))
+        # the estimated disturbance force is in the body frame (like the measurement), so the velocity error is
+        # rotated into the body frame too; e_omega is already in the body frame
+        tracking_error = np.hstack((sensor_data.pose.T @ self.e_v, e_omega))
         sensed_disturbance = self.get_sensed_disturbance(sensor_data)
         self._log("f_disturb_sensed_raw", sensed_disturbance[0:3])
         self._log("torque_disturb_sensed_raw", sensed_disturbance[3:6])
