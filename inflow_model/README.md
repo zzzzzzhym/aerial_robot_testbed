@@ -59,5 +59,7 @@ These thrust changes are the disturbance the controller's inflow-aware rotor-spe
 - `propeller_lookup_table_paper_result_generator.ipynb`: paper figures.
 - `design_doc/`: blade and disk frame conventions.
 
+[lessons_learned.md](lessons_learned.md): why the inflow solve uses a bracketed root search instead of least squares (and what the old solver did to the tables), and why the blade-parameter fit is nested around the inflow solve.
+
 ## References
 [1] R. Gill, R. D'Andrea, "Propeller thrust and drag in forward flight," IEEE Conference on Control Technology and Applications (CCTA), 2017.
