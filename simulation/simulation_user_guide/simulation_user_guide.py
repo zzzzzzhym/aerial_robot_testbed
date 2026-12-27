@@ -247,7 +247,65 @@ def compare(cfg: dict, comparison: str = None, runs_dir: str = None, show: bool 
     c = cfg["comparisons"][name]
     if c.get("kind", "tracking") == "xz_traces":
         return compare_xz_traces(c, runs_dir, show)
+    if c.get("kind") == "summary":
+        return compare_summary(cfg, c, runs_dir, show)
     return compare_tracking(c, runs_dir, show, name)
+
+
+def compare_summary(cfg: dict, c: dict, runs_dir: str = None, show: bool = False):
+    """One RMSE window over several tracking comparisons: per signal, bars grouped by comparison (x) and group
+    (colour), mean over runs with min-max whiskers. c["of"]: {x label: comparison name}; c["window"]: [a, b] s;
+    groups are matched by label across the comparisons."""
+    signals = c.get("signals", ["position"])
+    a, b = (float(x) for x in c.get("window", [0.0, 12.0]))
+    table = {}         # (signal, x label, group) -> [rmse per run]
+    colors = {}
+    for x_label, name in c["of"].items():
+        sub = cfg["comparisons"][name]
+        t_end = float(sub.get("t_end", 12.0))
+        for i, (label, spec) in enumerate(sub["groups"].items()):
+            runs = load_group(spec, float(sub.get("min_duration", t_end - 0.2)), runs_dir)
+            colors.setdefault(label, group_color(label, spec, i))
+            for sig in signals:
+                table[(sig, x_label, label)] = [window_rmse(signal(out, sig, spec.get("estimator", "applied")), a, b)
+                                                for _, out in runs]
+    labels = list(colors)
+    xs_labels = list(c["of"])
+    matplotlib.rcParams.update({"axes.spines.top": False, "axes.spines.right": False})
+    fig, axes = plt.subplots(len(signals), 1, figsize=(3.2 + 2.6 * len(xs_labels), 3.6 * len(signals)), squeeze=False)
+    rows = []
+    for ax, sig in zip(axes[:, 0], signals):
+        xs, w = np.arange(len(xs_labels)), 0.8 / len(labels)
+        for i, label in enumerate(labels):
+            v = [table.get((sig, x, label), []) for x in xs_labels]
+            m = np.array([np.mean(r) if r else np.nan for r in v])
+            lo = np.array([m[j] - np.min(r) if r else 0.0 for j, r in enumerate(v)])
+            hi = np.array([np.max(r) - m[j] if r else 0.0 for j, r in enumerate(v)])
+            bars = ax.bar(xs + (i - (len(labels) - 1) / 2) * w, m, w * 0.92, color=colors[label], label=label,
+                          yerr=[lo, hi], capsize=2, error_kw={"lw": 0.8, "ecolor": "#333333"})
+            ax.bar_label(bars, labels=[f"{x:.3g}" if np.isfinite(x) else "" for x in m], fontsize=7, padding=2)
+            rows += [dict(signal=sig, condition=x, group=label, n=len(r), rmse=float(np.mean(r)) if r else np.nan)
+                     for x, r in zip(xs_labels, v)]
+        ylabel, unit = SIGNALS[sig]
+        ax.set_xticks(xs, xs_labels); ax.set_ylabel(f"{ylabel}\nRMSE {a:g}-{b:g} s [{unit}]"); ax.grid(axis="y", alpha=0.3)
+        ax.set_ylim(0, None)
+    axes[0, 0].legend(frameon=False, fontsize=8, ncol=len(labels), loc="upper left", bbox_to_anchor=(0, 1.18))
+    if c.get("title"):
+        axes[0, 0].set_title(c["title"], loc="left", fontsize=12, fontweight="bold", pad=28)
+    fig.tight_layout()
+    print(f"| signal | condition | " + " | ".join(labels) + " |")
+    print("|---" * (2 + len(labels)) + "|")
+    for sig in signals:
+        for x in xs_labels:
+            cells = []
+            for label in labels:
+                r = table.get((sig, x, label), [])
+                cells.append(f"{np.mean(r):.3f} (n={len(r)})" if r else "-")
+            print(f"| {sig} [{SIGNALS[sig][1]}] | {x} | " + " | ".join(cells) + " |")
+    save_figure(fig, c.get("output"))
+    if show:
+        plt.show()
+    return fig, rows
 
 
 def compare_tracking(c: dict, runs_dir: str = None, show: bool = False, name: str = "comparison"):

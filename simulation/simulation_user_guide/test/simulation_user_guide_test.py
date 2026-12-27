@@ -101,6 +101,20 @@ class TestCompare(unittest.TestCase):
         self.assertAlmostEqual(r[("force", "B")]["0-1 s"], 0.5)
         self.assertEqual(len(fig.axes), 4)
 
+    def test_summary_over_comparisons(self):
+        import matplotlib
+        matplotlib.use("Agg")
+        groups = {"A": {"logs": ["*_a_s{seed}.csv"], "seeds": [0, 1], "estimator": "daiml"}}
+        cfg = {"comparisons": {"c1": {"t_end": 3.0, "groups": groups},
+                               "c2": {"t_end": 3.0, "groups": {"A": {"logs": ["*_a_s1.csv"], "estimator": "daiml"}}},
+                               "s": {"kind": "summary", "window": [0, 3], "signals": ["position"],
+                                     "of": {"one": "c1", "two": "c2"}}}}
+        fig, rows = sug.compare(cfg, "s", runs_dir=self.dir)
+        r = {x["condition"]: x for x in rows}
+        self.assertAlmostEqual(r["one"]["rmse"], 0.2)
+        self.assertAlmostEqual(r["two"]["rmse"], 0.3)
+        self.assertEqual(r["one"]["n"], 2)
+
 
 class TestConfig(unittest.TestCase):
     def test_shipped_config_is_complete(self):
@@ -108,7 +122,11 @@ class TestConfig(unittest.TestCase):
         self.assertIn(cfg["selected_task"], ("run", "inspect", "compare"))
         self.assertIn(cfg["selected_comparison"], cfg["comparisons"])
         for name, c in cfg["comparisons"].items():
-            self.assertTrue(c["groups"], name)
+            if c.get("kind") == "summary":
+                for sub in c["of"].values():
+                    self.assertIn(sub, cfg["comparisons"], name)
+            else:
+                self.assertTrue(c["groups"], name)
         sug.build_trajectory(cfg["run"]["trajectory"])
         sug.build_disturbance_model(cfg["run"]["disturbance_model"])
 
