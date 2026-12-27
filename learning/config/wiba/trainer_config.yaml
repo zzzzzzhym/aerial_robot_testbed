@@ -1,0 +1,6 @@
+# WIBA trainer configuration (pipeline: training_manager.ModelArchitecture.WIBA / WIBA_FORCE).
+# The architecture constants (window, K, width, blocks) are in learning/wiba_trainer.py.
+seeds: [0, 1, 2]      # trained one after the other; the basis with the best in-run validation is saved
+epochs: 250           # maximum; early stop after 30 epochs without improvement
+basis: mlp            # mlp (ResMLP over the flattened window, deployed) | gru
+val_mode: random      # random (a random 15 % of all windows) | block (the last 15 % of every flight)

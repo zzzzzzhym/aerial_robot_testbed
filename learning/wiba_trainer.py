@@ -27,7 +27,13 @@ Run (from repo root):
     python -m learning.wiba_trainer shared          # v1: force + torque on one phi
     python -m learning.wiba_trainer torque          # v2: torque-only phi with extra inputs
     python -m learning.wiba_trainer shared --basis gru   # v1 with a GRU basis (Step-5 ablation)
+
+The training also runs as a pipeline of learning/training_manager.py like the other models
+(PipelineFactory(ModelArchitecture.WIBA) for force + torque, WIBA_FORCE for force only; adapters in
+pipeline_adapters/wiba_adapters.py): WibaDataFactory -> WibaNetFactory -> WibaTrainer (+ WibaEvaluator) -> checkpoint.
+The nets are built and trained in float32 inside the module; torch's global default dtype is not changed.
 """
+import contextlib
 import sys
 import glob
 import os
@@ -39,8 +45,6 @@ import torch
 import torch.nn as nn
 
 from learning.wiba_model import WIBANet, BASIS_FRAME_DIM, quat_to_R, relative_wind_body
-
-torch.set_default_dtype(torch.float32)
 
 # K = 3 learned functions (+ the constant = 4, as DAIML's 3 + bias): at the same adaptive gain (output-space observer)
 # K = 16 flew no better in CFD free space and fan gusts, and with 17 coefficients the same per-coefficient observer
@@ -155,6 +159,204 @@ def split_indices(spans, val_mode: str = "random", val_frac: float = VAL_FRAC, s
     raise ValueError(f"val_mode must be 'random' or 'block', got {val_mode!r}")
 
 
+@contextlib.contextmanager
+def _float32_default():
+    """torch's default dtype float32 inside the block only. WIBA builds and trains its nets in float32 (as it did when
+    this module set the global default on import); learning.model / trainer / validator set double on import, so
+    the global default is left untouched for them (the pipeline imports this module next to the DAIML trainer)."""
+    previous = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float32)
+    try:
+        yield
+    finally:
+        torch.set_default_dtype(previous)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Pipeline parts (learning/training_manager.py, ModelArchitecture.WIBA / WIBA_FORCE, pipeline_adapters/wiba_adapters.py):
+# data factory -> net factory -> trainer (+ evaluator for the in-run validation) -> saver. train_and_save composes the
+# same parts directly; both give the same checkpoint.
+# ---------------------------------------------------------------------------------------------------------------------
+class WibaData:
+    """Windowed features / labels of a set of training CSVs with the split and the normalization."""
+    def __init__(self, files, labels=("force",), extra_fields=(), val_mode: str = "random"):
+        self.files, self.labels, self.val_mode = list(files), tuple(labels), val_mode
+        self.extra_fields = [(name, list(dims) if dims is not None else None) for name, dims in extra_fields]
+        if not self.files:
+            raise FileNotFoundError("no training CSVs")
+        self.X, self.C, self.Y, self.spans = _load(self.files, self.labels, self.extra_fields)
+        self.n_out = self.Y.shape[1]
+        self.frame_dim = self.X.shape[1] // WINDOW
+        self.in_dim = WINDOW * self.frame_dim
+        self.is_force_only = self.labels == ("force",)
+        self.tr, self.va = split_indices(self.spans, val_mode)
+        fit = slice(None) if val_mode == "random" else self.tr    # block split: statistics from training windows only
+        self.xs = _Std(self.X[fit]); self.ys_sc = self.Y[fit].std(0); self.ys_sc[self.ys_sc < 1e-6] = 1
+        self.cs = _Std(self.C[fit])
+        self.label_mean = self.Y[fit].mean(0)
+        T = lambda x: torch.tensor(np.asarray(x), dtype=torch.float32)  # noqa: E731
+        self.Xt, self.Ct, self.Yt = T(self.xs.f(self.X[self.tr])), T(self.cs.f(self.C[self.tr])), T(self.Y[self.tr])
+        self.Xv, self.Cv, self.Yv = T(self.xs.f(self.X[self.va])), T(self.cs.f(self.C[self.va])), self.Y[self.va]
+        self.Xall = T(self.xs.f(self.X)); self.fsc = T(self.ys_sc)
+
+
+class WibaDataFactory:
+    """Data factory of the pipeline: data menu (paths relative to data/training, as data_factory.generate_data_list
+    gives) -> WibaData."""
+    def __init__(self, labels=("force",), extra_fields=(), val_mode: str = "random"):
+        self.labels, self.extra_fields, self.val_mode = tuple(labels), list(extra_fields), val_mode
+
+    @staticmethod
+    def get_path_to_data_file(file_name: str) -> str:
+        return file_name if os.path.isabs(file_name) else os.path.join(REPO, "data", "training", file_name)
+
+    def prepare(self, data_menu) -> WibaData:
+        return WibaData(sorted(self.get_path_to_data_file(f) for f in data_menu), self.labels, self.extra_fields,
+                        self.val_mode)
+
+
+class WibaNetFactory:
+    """phi-net (WIBANet, deployed) and the training-only a-net (CoefficientNet) for one seed."""
+    def __init__(self, in_dim: int, frame_dim: int, n_out: int, cin: int = 1, basis: str = "mlp"):
+        self.in_dim, self.frame_dim, self.n_out, self.cin, self.basis = in_dim, frame_dim, n_out, cin, basis
+
+    def generate_nets(self, seed: int):
+        torch.manual_seed(seed); np.random.seed(seed)
+        with _float32_default():
+            basis_net = WIBANet(self.in_dim, K, width=WIDTH, blocks=BLOCKS, basis=self.basis, frame_dim=self.frame_dim,
+                                gru_hidden=GRU_HIDDEN, gru_layers=GRU_LAYERS).float().to(DEV)
+            anet = CoefficientNet(self.cin, K, self.n_out).float().to(DEV)
+        return basis_net, anet
+
+    def generate_self_config(self) -> dict:
+        return {"window": WINDOW, "K": K, "frame_dim": self.frame_dim, "width": WIDTH, "blocks": BLOCKS,
+                "basis": self.basis, "gru_hidden": GRU_HIDDEN, "gru_layers": GRU_LAYERS}
+
+
+class WibaEvaluator:
+    """Validation of the phi/a split: in-run joint validation on the held-out windows (physical RMSE for force only,
+    per-axis normalized RMSE otherwise), and the test of a saved basis on other flights (per-file least-squares a,
+    i.e. the best constant adaptation per condition, as DaimlEvaluator)."""
+    def __init__(self, data: WibaData = None):
+        self.data = data
+
+    def callback_validation(self, basis_net, anet) -> float:
+        d = self.data
+        basis_net.eval(); anet.eval()
+        with torch.no_grad():
+            fv = torch.einsum("bk,bka->ba", basis_net(d.Xv), anet(d.Cv)).numpy()
+        return float(np.sqrt(np.mean((fv - d.Yv) ** 2))) if d.is_force_only else \
+            float(np.sqrt(np.mean(((fv - d.Yv) / d.ys_sc) ** 2)))
+
+    @staticmethod
+    def test_model(pkg: dict, files, verbose: bool = True) -> dict:
+        """{file: per-axis RMSE} of [phi; 1] a with a = lstsq per file, plus "mean" (over files)."""
+        from learning.wiba_model import make_wiba_net
+        net = make_wiba_net(pkg); net.load_state_dict(pkg["net"]); net.float(); net.eval()
+        out = {}
+        for f in sorted(files):
+            df = pd.read_csv(f)
+            X = frame_features(df, pkg.get("extra_fields", ())); Y = label_values(df, pkg["labels"])
+            Xw, Yw, _ = _windowize(X, Y, int(pkg["window"]))
+            with torch.no_grad():
+                phi = net(torch.from_numpy(((Xw - pkg["x_mean"]) * pkg["x_scale"]).astype(np.float32))).numpy()
+            a, *_ = np.linalg.lstsq(phi, Yw, rcond=None)
+            out[os.path.basename(f)] = np.sqrt(np.mean((Yw - phi @ a) ** 2, 0))
+            if verbose:
+                print(f"  {os.path.basename(f)}: RMSE per axis {np.round(out[os.path.basename(f)], 3).tolist()}")
+        out["mean"] = np.mean([v for k, v in out.items()], 0)
+        return out
+
+
+class WibaTrainer:
+    """Joint training of phi-net and a-net over the seeds; keeps the basis with the best in-run validation."""
+    def __init__(self, data: WibaData, net_factory: WibaNetFactory, in_run_validate, seeds=(0, 1, 2),
+                 epochs: int = 250, verbose: bool = True):
+        self.data, self.net_factory, self.validate = data, net_factory, in_run_validate
+        self.seeds, self.epochs, self.verbose = tuple(seeds), epochs, verbose
+        self.best_basis, self.best_val, self.best_seed = None, 1e9, None
+        self.val_history = {}        # seed -> in-run validation per epoch
+
+    def train_model(self):
+        d = self.data
+        for sd in self.seeds:
+            basis_net, anet = self.net_factory.generate_nets(sd)
+            with _float32_default():
+                best, bstate = self._train_one(sd, basis_net, anet)
+            basis_net.load_state_dict(bstate); basis_net.eval()
+            if self.verbose:
+                print(f"  seed {sd}: in-dom joint val = {best:.3f}", flush=True)
+            if best < self.best_val:
+                self.best_val, self.best_basis, self.best_seed = best, basis_net, sd
+        return self.best_basis
+
+    def _train_one(self, sd, basis_net, anet):
+        d = self.data
+        opt = torch.optim.Adam(list(basis_net.parameters()) + list(anet.parameters()), 5e-4, weight_decay=1e-5)
+        crit = nn.MSELoss(); best = 1e9; bstate = None; bad = 0
+        history = self.val_history[sd] = []
+        for ep in range(self.epochs):
+            basis_net.train(); anet.train(); pm = torch.randperm(len(d.Xt))
+            for i in range(0, len(d.Xt), 1024):
+                b = pm[i:i + 1024]; opt.zero_grad()
+                fpred = torch.einsum("bk,bka->ba", basis_net(d.Xt[b]), anet(d.Ct[b]))
+                loss = crit(fpred / d.fsc, d.Yt[b] / d.fsc); loss.backward(); opt.step()
+            r = self.validate(basis_net, anet)
+            history.append(r)
+            if r < best - 1e-4:
+                best = r; bstate = {k_: v_.clone() for k_, v_ in basis_net.state_dict().items()}; bad = 0
+            else:
+                bad += 1
+                if bad > 30:
+                    break
+        return best, bstate
+
+    def plot_loss(self):
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(figsize=(7, 3.5))
+        for sd, h in self.val_history.items():
+            ax.plot(h, label=f"seed {sd}")
+        ax.set_xlabel("epoch"); ax.set_ylabel("in-run validation"); ax.set_yscale("log"); ax.legend(frameon=False)
+        ax.set_title("WIBA phi/a training"); fig.tight_layout()
+        return fig
+
+
+def make_checkpoint(data: WibaData, net_factory: WibaNetFactory, trainer: WibaTrainer) -> dict:
+    """Checkpoint of the best basis: phi + normalization + the a0 prior (mean per-condition least-squares a on the
+    saved basis, physical units); the a-net is not saved."""
+    with torch.no_grad():
+        Phi_all = trainer.best_basis(data.Xall).numpy()
+    is_train = np.ones(len(data.X), bool)                         # random split: all windows (original)
+    if data.val_mode == "block":                                   # block split: training windows only
+        is_train[:] = False; is_train[data.tr] = True
+    a0 = np.mean([np.linalg.lstsq(Phi_all[s:s + n][is_train[s:s + n]], data.Y[s:s + n][is_train[s:s + n]],
+                                  rcond=None)[0] for s, n in data.spans], 0)
+    return {
+        "net": trainer.best_basis.state_dict(),
+        "x_mean": data.xs.m.astype(np.float32), "x_scale": data.xs.s.astype(np.float32),
+        "a0": a0.astype(np.float32),
+        "window": WINDOW, "K": K, "frame_dim": data.frame_dim, "width": WIDTH, "blocks": BLOCKS,
+        "labels": list(data.labels), "extra_fields": data.extra_fields,
+        "label_scale": data.ys_sc.astype(np.float32), "label_mean": data.label_mean.astype(np.float32),
+        "basis": net_factory.basis, "gru_hidden": GRU_HIDDEN, "gru_layers": GRU_LAYERS,
+        "val_mode": data.val_mode, "val_frac": VAL_FRAC, "val_metric": trainer.best_val, "seed": trainer.best_seed,
+    }
+
+
+def save_checkpoint(pkg: dict, out_path: str, verbose: bool = True) -> str:
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    torch.save(pkg, out_path)
+    if verbose:
+        print(f"saved {out_path}  (best-val seed {pkg['seed']}, val={pkg['val_metric']:.3f}, K={pkg['K']}, "
+              f"window={pkg['window']}, labels={tuple(pkg['labels'])}, basis={pkg['basis']}, val_mode={pkg['val_mode']})")
+    return out_path
+
+
+def model_path(name: str) -> str:
+    """learning/model/<name>.pth (name without extension, as the other model savers)."""
+    return os.path.join(REPO, "learning", "model", name if name.endswith(".pth") else name + ".pth")
+
+
 def train_and_save(train_dir: str = DEFAULT_TRAIN, out_path: str = DEFAULT_OUT,
                    seeds=(0, 1, 2), epochs: int = 250, verbose: bool = True,
                    labels=("force",), extra_fields=(), basis: str = "mlp", val_mode: str = "random"):
@@ -164,84 +366,16 @@ def train_and_save(train_dir: str = DEFAULT_TRAIN, out_path: str = DEFAULT_OUT,
     torque the metric is the per-axis normalized RMSE (N and N m are not commensurable).
     basis: "mlp" (ResMLP over the flattened window, default) or "gru" (GRU over the window frames);
     everything else (features, normalization, a-net, loss, split, selection) is identical.
-    val_mode: "random" (default, original) or "block" (see split_indices)."""
-    labels = tuple(labels); extra_fields = [(name, list(dims) if dims is not None else None)
-                                             for name, dims in extra_fields]
+    val_mode: "random" (default, original) or "block" (see split_indices).
+    The same parts as the training pipeline (training_manager.ModelArchitecture.WIBA), composed directly."""
     files = sorted(glob.glob(os.path.join(train_dir, "*.csv")))
     if not files:
         raise FileNotFoundError(f"no training CSVs in {train_dir}")
-    Xtr, Ctr, Ytr, spans = _load(files, labels, extra_fields)
-    n_out = Ytr.shape[1]
-    frame_dim = Xtr.shape[1] // WINDOW
-    is_force_only = labels == ("force",)
-    tr, va = split_indices(spans, val_mode)
-    fit = slice(None) if val_mode == "random" else tr    # block split: statistics from training windows only
-    xs = _Std(Xtr[fit]); ys_sc = Ytr[fit].std(0); ys_sc[ys_sc < 1e-6] = 1
-    cs = _Std(Ctr[fit])
-    T = lambda x: torch.tensor(np.asarray(x), dtype=torch.float32)
-    Xt, Ct, Yt = T(xs.f(Xtr[tr])), T(cs.f(Ctr[tr])), T(Ytr[tr])
-    Xv, Cv, Yv = T(xs.f(Xtr[va])), T(cs.f(Ctr[va])), Ytr[va]
-    Xall = T(xs.f(Xtr)); fsc = T(ys_sc)
-    in_dim = WINDOW * frame_dim
-
-    best_basis, best_val, best_seed = None, 1e9, None
-    for sd in seeds:
-        torch.manual_seed(sd); np.random.seed(sd)
-        basis_net = WIBANet(in_dim, K, width=WIDTH, blocks=BLOCKS, basis=basis, frame_dim=frame_dim,
-                            gru_hidden=GRU_HIDDEN, gru_layers=GRU_LAYERS).float().to(DEV)
-        # .float(): learning.model / trainer / validator set the global default tensor type to double on
-        # import (e.g. via learning.signal_post_processing), which would otherwise make these nets float64
-        anet = CoefficientNet(Ct.shape[1], K, n_out).float().to(DEV)
-        opt = torch.optim.Adam(list(basis_net.parameters()) + list(anet.parameters()), 5e-4, weight_decay=1e-5)
-        crit = nn.MSELoss(); best = 1e9; bstate = None; bad = 0
-        for ep in range(epochs):
-            basis_net.train(); anet.train(); pm = torch.randperm(len(Xt))
-            for i in range(0, len(Xt), 1024):
-                b = pm[i:i + 1024]; opt.zero_grad()
-                fpred = torch.einsum("bk,bka->ba", basis_net(Xt[b]), anet(Ct[b]))
-                loss = crit(fpred / fsc, Yt[b] / fsc); loss.backward(); opt.step()
-            basis_net.eval(); anet.eval()
-            with torch.no_grad():
-                fv = torch.einsum("bk,bka->ba", basis_net(Xv), anet(Cv)).numpy()
-            r = float(np.sqrt(np.mean((fv - Yv) ** 2))) if is_force_only else \
-                float(np.sqrt(np.mean(((fv - Yv) / ys_sc) ** 2)))
-            if r < best - 1e-4:
-                best = r; bstate = {k_: v_.clone() for k_, v_ in basis_net.state_dict().items()}; bad = 0
-            else:
-                bad += 1
-                if bad > 30:
-                    break
-        basis_net.load_state_dict(bstate); basis_net.eval()
-        if verbose:
-            print(f"  seed {sd}: in-dom joint val = {best:.3f}", flush=True)
-        if best < best_val:
-            best_val, best_basis, best_seed = best, basis_net, sd
-
-    # a0 prior = mean per-condition least-squares a on the saved basis (physical units)
-    with torch.no_grad():
-        Phi_all = best_basis(Xall).numpy()
-    is_train = np.ones(len(Xtr), bool)                             # random split: all windows (original)
-    if val_mode == "block":                                        # block split: training windows only
-        is_train[:] = False; is_train[tr] = True
-    a0 = np.mean([np.linalg.lstsq(Phi_all[s:s + n][is_train[s:s + n]], Ytr[s:s + n][is_train[s:s + n]],
-                                  rcond=None)[0] for s, n in spans], 0)
-
-    pkg = {
-        "net": best_basis.state_dict(),
-        "x_mean": xs.m.astype(np.float32), "x_scale": xs.s.astype(np.float32),
-        "a0": a0.astype(np.float32),
-        "window": WINDOW, "K": K, "frame_dim": frame_dim, "width": WIDTH, "blocks": BLOCKS,
-        "labels": list(labels), "extra_fields": extra_fields,
-        "label_scale": ys_sc.astype(np.float32), "label_mean": Ytr[fit].mean(0).astype(np.float32),
-        "basis": basis, "gru_hidden": GRU_HIDDEN, "gru_layers": GRU_LAYERS,
-        "val_mode": val_mode, "val_frac": VAL_FRAC, "val_metric": best_val, "seed": best_seed,
-    }
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    torch.save(pkg, out_path)
-    if verbose:
-        print(f"saved {out_path}  (best-val seed {best_seed}, val={best_val:.3f}, K={K}, window={WINDOW}, "
-              f"labels={labels}, basis={basis}, val_mode={val_mode})")
-    return out_path
+    data = WibaData(files, labels, extra_fields, val_mode)
+    nets = WibaNetFactory(data.in_dim, data.frame_dim, data.n_out, data.Ct.shape[1], basis)
+    trainer = WibaTrainer(data, nets, WibaEvaluator(data).callback_validation, seeds, epochs, verbose)
+    trainer.train_model()
+    return save_checkpoint(make_checkpoint(data, nets, trainer), out_path, verbose)
 
 
 VARIANTS = {

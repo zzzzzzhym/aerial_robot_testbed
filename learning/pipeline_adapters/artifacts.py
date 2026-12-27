@@ -31,6 +31,11 @@ class ModelFactoryArtifacts:
         self.sequence_net = None
         # rotor net specific
         self.rotor_net = None
+        # WIBA specific (learning/wiba_trainer.py)
+        self.wiba_net_factory = None
+        self.wiba_data = None        # training data with its in-run hold-out
+        self.wiba_trainer = None
+        self.wiba_checkpoint = None  # loaded checkpoint (test pipeline)
         # common
         self.config = None
 

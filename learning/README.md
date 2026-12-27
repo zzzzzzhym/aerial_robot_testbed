@@ -10,11 +10,7 @@ flowchart LR
         df["data_factory.py<br/>(inputs/labels from config/&lt;model&gt;/input_label_map.yaml)"] --> norm["normalization.py"]
         norm --> tr["trainer.py"]
         norm --> va["validator.py"]
-    end
-
-    subgraph wiba_path ["WIBA (standalone)"]
-        direction TB
-        wt["wiba_trainer.py<br/>φ-net + throw-away a-net"]
+        wt["wiba_trainer.py (WIBA, WIBA_FORCE)<br/>own features + split; φ-net + throw-away a-net"]
     end
 
     spp -->|"DAIML, sequence net,<br/>SimpleNet, RotorNet"| df
@@ -134,6 +130,8 @@ The a-net only exists to shape φ during training. Once training ends it is drop
 - **Training labels:** body-frame disturbance force and torque. The hypernetwork input $|R^\top(w - v)|$ varies with the flight speed within each wind condition.
 - **$a$ (bilinear coefficients):** produced by the throw-away hypernetwork in training (see above).
 - **Online** (`drone.disturbance_estimator.WIBADisturbanceEstimator`): by default (`law="daiml"`) $a$ is adapted by DAIML's observer, unchanged: per axis, from $a = 0$, on the label normalized with the checkpoint's training-label mean and std, with the composite tracking-error term. Only the basis differs from DAIML. `law="wiba"` keeps WIBA's own fit: recursive least squares with a forgetting factor (0.98) from the prior $a_0$, or its Kalman form; each tick it *predicts* with the current $a$, then adapts on the measurement.
+
+Training runs through the same pipeline as the other models, `training_manager.PipelineFactory(ModelArchitecture.WIBA)` (force + torque, the deployed v1) or `WIBA_FORCE`, with the adapters in `pipeline_adapters/wiba_adapters.py` and seeds, epochs, basis and hold-out in `config/wiba/trainer_config.yaml`. The parts live in `wiba_trainer.py`: `WibaDataFactory` (its own 21 features, window and split, not `input_label_map.yaml`), `WibaNetFactory`, `WibaTrainer`, `WibaEvaluator` (in-run validation; `test_model` = per-flight least-squares $a$, as `DaimlEvaluator`) and the checkpoint. `wiba_trainer.train_and_save` composes the same parts and gives the same checkpoint. The nets are built and trained in float32 inside the module; importing it no longer changes torch's global default dtype (which the DAIML pipeline sets to double).
 
 Torque variants:
 - v1 (`python -m learning.wiba_trainer shared`): one basis for force and torque, $n_{out} = 6$.

@@ -10,6 +10,8 @@ class ModelArchitecture(Enum):
     DAIML_FORCE_TORQUE = 4   # DAIML v1: one shared phi for disturbance force + torque
     DAIML_TORQUE = 5         # DAIML v2: separate torque phi (pairs with a force-only DAIML model)
     SEQUENCE_NET_FORCE_TORQUE = 6   # sequence net with disturbance force + torque labels
+    WIBA = 7                 # WIBA v1: one shared basis for disturbance force + torque (deployed; wiba_trainer.py)
+    WIBA_FORCE = 8           # WIBA force-only basis
 
 class TrainingPipeline:
     def __init__(
@@ -175,6 +177,36 @@ class PipelineFactory:
                 pipeline_adapters.SequenceDataFactoryAdapter(data_factory.SequenceForceTorqueDataFactory),
                 pipeline_adapters.SequenceValidatorAdapter(),
                 pipeline_adapters.SequenceModelLoader(),
+            ),
+        },
+
+        ModelArchitecture.WIBA: {
+            "train": lambda: TrainingPipeline(
+                pipeline_adapters.WibaDataFactoryAdapter(("force", "torque")),
+                pipeline_adapters.WibaModelFactoryAdapter(),
+                pipeline_adapters.WibaTrainerAdapter(),
+                pipeline_adapters.WibaValidatorAdapter(),
+                pipeline_adapters.WibaModelSaver(),
+            ),
+            "test": lambda: TestPipeline(
+                pipeline_adapters.WibaDataFactoryAdapter(("force", "torque")),
+                pipeline_adapters.WibaValidatorAdapter(),
+                pipeline_adapters.WibaModelLoader(),
+            ),
+        },
+
+        ModelArchitecture.WIBA_FORCE: {
+            "train": lambda: TrainingPipeline(
+                pipeline_adapters.WibaDataFactoryAdapter(("force",)),
+                pipeline_adapters.WibaModelFactoryAdapter(),
+                pipeline_adapters.WibaTrainerAdapter(),
+                pipeline_adapters.WibaValidatorAdapter(),
+                pipeline_adapters.WibaModelSaver(),
+            ),
+            "test": lambda: TestPipeline(
+                pipeline_adapters.WibaDataFactoryAdapter(("force",)),
+                pipeline_adapters.WibaValidatorAdapter(),
+                pipeline_adapters.WibaModelLoader(),
             ),
         },
     }

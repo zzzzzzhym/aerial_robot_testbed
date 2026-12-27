@@ -36,3 +36,11 @@ from pipeline_adapters.sequence_adapters import (
     SequenceModelSaver,
     SequenceModelLoader,
 )
+from pipeline_adapters.wiba_adapters import (
+    WibaDataFactoryAdapter,
+    WibaModelFactoryAdapter,
+    WibaTrainerAdapter,
+    WibaValidatorAdapter,
+    WibaModelSaver,
+    WibaModelLoader,
+)

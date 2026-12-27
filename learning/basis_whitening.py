@@ -8,8 +8,7 @@ learning/model/<model>_whitening.npz together with the eigenvalues of E[phi phi^
   .venv/bin/python -m learning.basis_whitening daiml|wiba MODEL_NAME TRAINING_FOLDER
   e.g. .venv/bin/python -m learning.basis_whitening wiba wind_free_space_fl3_wiba_shared_s0 \
            wind_free_space_training_cfd_fl3_aligned_bemt
-Imports the flight stack (not learning.wiba_trainer, which sets torch's global default dtype to float32), so the basis
-is evaluated exactly as in flight.
+Imports the flight stack (not learning.wiba_trainer), so the basis is evaluated exactly as in flight.
 """
 import argparse
 import ast
@@ -30,8 +29,8 @@ KINDS = ("daiml", "wiba")
 
 
 def _col(df: pd.DataFrame, name: str) -> np.ndarray:
-    """Column as an array (vector fields are stored as list strings). Local copy of learning.wiba_trainer._col:
-    importing wiba_trainer sets torch's global default dtype to float32, and the DAIML phi then rejects its input."""
+    """Column as an array (vector fields are stored as list strings). Local copy of learning.wiba_trainer._col, so this
+    tool needs only the flight stack (wiba_trainer used to set torch's global default dtype to float32 on import)."""
     v = df[name]
     return np.array(v.apply(ast.literal_eval).to_list()) if isinstance(v.iloc[0], str) else np.array(v.to_list())
 
