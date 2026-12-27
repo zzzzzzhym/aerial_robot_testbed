@@ -13,7 +13,7 @@ The observer runs in output space by default (AdaptiveBasisDisturbanceEstimator.
 p_out = q_out = --output_prior; needs learning/model/<model>_whitening.npz from learning/basis_whitening.py), so every
 basis runs with the same adaptive gain; --output_prior 0 keeps the per-coefficient P0 = Q = I.
 
-  .venv/bin/python -m external_sim.cfd_scenarios --scenario fan_gust --estimator wiba \
+  .venv/bin/python -m external_sim.flare_live.cfd_scenarios --scenario fan_gust --estimator wiba \
       --model wind_free_space_fl3_wiba_shared_s0 --tag fan_wiba_s0
 Writes data/runs/<timestamp>_<tag>.csv (+ <...>_gain.npy: per step g, Kalman fraction, tracking-error gain of f_x) and
 prints one RESULT line.
@@ -25,7 +25,7 @@ import time
 
 import numpy as np
 
-REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 if os.path.join(REPO, "simulation") not in sys.path:
     sys.path.append(os.path.join(REPO, "simulation"))
 import manager  # noqa: E402
@@ -34,7 +34,7 @@ import drone.controller  # noqa: E402
 import drone.disturbance_estimator as de  # noqa: E402
 import drone.disturbance_model  # noqa: E402
 import drone.trajectory  # noqa: E402
-import external_sim.flarelive_session as flarelive_session  # noqa: E402
+import external_sim.flare_live.flarelive_session as flarelive_session  # noqa: E402
 
 FAN_MOUNTS = [(3.3, -0.5, np.pi / 2), (3.3, 0.0, np.pi / 2), (3.3, 0.5, np.pi / 2)]   # (x, z, rot_y): jet along -x
 FAN_SCHEDULE = [(4.0, 0.9), (6.5, 0.0), (8.5, 0.9), (11.0, 0.0)]                      # (t, throttle) steps
@@ -110,7 +110,7 @@ def scene(scenario: str, wind=None, wall="preset") -> dict:
 def install_field_substitutes(substitutes=FIELD_SUBSTITUTES) -> None:
     """Patch the wind-field reader (this process only) so a wall field missing from the library is the collected
     field of `substitutes[wind][0]` scaled by `substitutes[wind][1]` (the free stream itself stays the requested one)."""
-    import external_sim.cfd_wind_field_lookup.vtk_reader as vr
+    import external_sim.flare_live.cfd_wind_field_lookup.vtk_reader as vr
     load = vr.VtkReader.load_mesh_by_wind_velocity
     if getattr(load, "is_substituting", False):
         return
@@ -144,7 +144,7 @@ def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.
     if sc["wall"] is not None and tuple(sc["wind"]) in FIELD_SUBSTITUTES:
         install_field_substitutes()
     if sc["fans"] is not None:
-        import external_sim.main_process as main_process
+        import external_sim.flare_live.main_process as main_process
         install_fans(Fans(*sc["fans"]), main_process.P600)
     sim = manager.Manager(); sim.auto_dump_full_log = False
     wall = np.array([NO_WALL_X if sc["wall"] is None else sc["wall"], 0.0, 0.0])

@@ -1,4 +1,4 @@
-"""Tests for external_sim.flarelive_session, with a fake workspace.
+"""Tests for external_sim.flare_live.flarelive_session, with a fake workspace.
 The live test needs FLARELIVE_LIVE_TEST=1 and the activated app.
 """
 import io
@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-import external_sim.flarelive_session as fs
+import external_sim.flare_live.flarelive_session as fs
 
 
 class FakeWorkspace:
@@ -229,7 +229,7 @@ class TestLiveP600(unittest.TestCase):
         import drone.dynamics_state
         import drone.disturbance_model
         import simulation.interface
-        import external_sim.main_process as main_process
+        import external_sim.flare_live.main_process as main_process
 
         disturbance = drone.disturbance_model.WindEffectNearWall(
             wall_origin=np.array([-100.0, 0.0, 0.0]), u_free=np.array([0.0, 0.0, 0.0]))   # no wall, no VTK

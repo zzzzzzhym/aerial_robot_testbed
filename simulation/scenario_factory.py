@@ -15,11 +15,11 @@ DYNAMICS_BACKENDS = {
     # in-house: BEMT rotors, potential-flow wall wind
     "in_house": ("drone.dynamics", "DroneDynamics"),
     # CFD: P600 near the wall
-    "cfd_wall_contact": ("external_sim.main_process", "P600"),
+    "cfd_wall_contact": ("external_sim.flare_live.main_process", "P600"),
     # CFD: single-rotor throttle sweep
-    "cfd_propeller_test_stand": ("external_sim.propeller_test_stand", "PropellerTestStand"),
+    "cfd_propeller_test_stand": ("external_sim.flare_live.propeller_test_stand", "PropellerTestStand"),
     # CFD: drone off, export the wind-field VTK
-    "cfd_wind_field_collector": ("external_sim.wind_field_collector", "WindFieldCollector"),
+    "cfd_wind_field_collector": ("external_sim.flare_live.wind_field_collector", "WindFieldCollector"),
 }
 DEFAULT_DYNAMICS = "cfd_wall_contact"
 

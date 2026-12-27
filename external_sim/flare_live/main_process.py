@@ -8,8 +8,8 @@ import drone.parameters
 import drone.dynamics_state
 import drone.disturbance_model
 import drone.rotor
-import external_sim.cfd_wind_field_lookup.vtk_reader
-import external_sim.flarelive_session as flarelive_session  # external simulation API
+import external_sim.flare_live.cfd_wind_field_lookup.vtk_reader
+import external_sim.flare_live.flarelive_session as flarelive_session  # external simulation API
 
 
 _NO_WALL_THRESHOLD = 50  # wall distances beyond this (m) are treated as free field
@@ -62,9 +62,9 @@ class P600(simulation.scenario.Dynamics):
         wall_distance = disturbance.wind_field_model.wall_origin[0]
         if abs(wall_distance) > _NO_WALL_THRESHOLD:
             print("Treating as no wall environment, using free stream wind velocity as background wind")
-            self.background_wind_reader = external_sim.cfd_wind_field_lookup.vtk_reader.FreeStreamReader(disturbance.u_free)
+            self.background_wind_reader = external_sim.flare_live.cfd_wind_field_lookup.vtk_reader.FreeStreamReader(disturbance.u_free)
         else:
-            self.background_wind_reader = external_sim.cfd_wind_field_lookup.vtk_reader.VtkReader(flarelive_session.WIND_FIELD_VTK_DIR)
+            self.background_wind_reader = external_sim.flare_live.cfd_wind_field_lookup.vtk_reader.VtkReader(flarelive_session.WIND_FIELD_VTK_DIR)
             self.background_wind_reader.load_mesh_by_wind_velocity(disturbance.u_free, wall_distance)
 
         self.rotors = drone.rotor.RotorSet(drone_params, propeller)

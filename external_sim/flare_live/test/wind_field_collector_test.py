@@ -6,9 +6,9 @@ import drone.parameters
 import drone.propeller
 import drone.dynamics_state
 import drone.disturbance_model
-import external_sim.flarelive_session as flarelive_session
-import external_sim.wind_field_collector as wind_field_collector
-import external_sim.cfd_wind_field_lookup.vtk_reader as vtk_reader
+import external_sim.flare_live.flarelive_session as flarelive_session
+import external_sim.flare_live.wind_field_collector as wind_field_collector
+import external_sim.flare_live.cfd_wind_field_lookup.vtk_reader as vtk_reader
 
 
 class TestWindFieldCollectorSceneSetup(unittest.TestCase):

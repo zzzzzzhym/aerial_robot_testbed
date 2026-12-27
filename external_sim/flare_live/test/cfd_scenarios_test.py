@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-import external_sim.cfd_scenarios as cs
+import external_sim.flare_live.cfd_scenarios as cs
 
 
 class TestFans(unittest.TestCase):
@@ -108,7 +108,7 @@ class TestSetUp(unittest.TestCase):
 
 class TestFieldSubstitutes(unittest.TestCase):
     def test_missing_wall_field_is_a_scaled_collected_field(self):
-        import external_sim.cfd_wind_field_lookup.vtk_reader as vr
+        import external_sim.flare_live.cfd_wind_field_lookup.vtk_reader as vr
         calls = []
 
         def fake_load(self, wind, wall_distance=None):

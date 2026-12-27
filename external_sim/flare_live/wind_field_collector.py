@@ -8,8 +8,8 @@ import drone.dynamics_state
 import drone.disturbance_model
 import drone.rotor
 
-import external_sim.cfd_wind_field_lookup.vtk_reader as vtk_reader
-import external_sim.flarelive_session as flarelive_session  # external simulation API
+import external_sim.flare_live.cfd_wind_field_lookup.vtk_reader as vtk_reader
+import external_sim.flare_live.flarelive_session as flarelive_session  # external simulation API
 
 class WindFieldCollector(simulation.scenario.Dynamics):
     """

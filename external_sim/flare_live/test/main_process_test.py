@@ -19,13 +19,13 @@ def _stub_module(name, **attrs):
 
 
 # Stub all external dependencies before importing main_process
-_flarelive_session = types.ModuleType("external_sim.flarelive_session")
+_flarelive_session = types.ModuleType("external_sim.flare_live.flarelive_session")
 _flarelive_session.FlareLiveSession = MagicMock
 _flarelive_session.SCENE_P600_WALL_CONTACT = "p600_wall_contact.fll"
 _flarelive_session.FLUID_SYSTEM = "simexp.blocks_fluid.solver"
 _flarelive_session.WIND_FIELD_VTK_DIR = "wind_field_vtk"
-_real_flarelive_session = sys.modules.get("external_sim.flarelive_session")
-sys.modules["external_sim.flarelive_session"] = _flarelive_session   # no simulator in unit tests
+_real_flarelive_session = sys.modules.get("external_sim.flare_live.flarelive_session")
+sys.modules["external_sim.flare_live.flarelive_session"] = _flarelive_session   # no simulator in unit tests
 _sim_iface = _stub_module("simulation.interface",
                            DynamicsOutput=MagicMock,
                            ExtendedWorldPerception=MagicMock,
@@ -41,19 +41,19 @@ _stub_module("drone.rotor", RotorSet=MagicMock)
 _drone = _stub_module("drone")
 for _attr in ("parameters", "propeller", "dynamics_state", "disturbance_model", "rotor", "utils"):
     setattr(_drone, _attr, sys.modules[f"drone.{_attr}"])
-_stub_module("external_sim.cfd_wind_field_lookup.vtk_reader")
-_stub_module("external_sim.cfd_wind_field_lookup")
+_stub_module("external_sim.flare_live.cfd_wind_field_lookup.vtk_reader")
+_stub_module("external_sim.flare_live.cfd_wind_field_lookup")
 
-import external_sim.main_process as _mp  # noqa: E402
+import external_sim.flare_live.main_process as _mp  # noqa: E402
 
 # later imports get the real modules
-del sys.modules["external_sim.main_process"]
+del sys.modules["external_sim.flare_live.main_process"]
 for _name in _inserted_stubs:
     del sys.modules[_name]
 if _real_flarelive_session is not None:
-    sys.modules["external_sim.flarelive_session"] = _real_flarelive_session
+    sys.modules["external_sim.flare_live.flarelive_session"] = _real_flarelive_session
 else:
-    del sys.modules["external_sim.flarelive_session"]
+    del sys.modules["external_sim.flare_live.flarelive_session"]
 
 # Unbound references to the methods under test — works regardless of how P600 was resolved
 _get_rotor_forces_body_frame = _mp.P600.get_rotor_forces_body_frame

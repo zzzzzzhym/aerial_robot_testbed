@@ -1,6 +1,6 @@
 # simulation: the in-house simulator
 
-The in-house simulator is a lightweight Python loop for designing controllers and generating training data quickly. Its strength is control over the physics. Rotor aerodynamics come from the fitted BEMT model, the wind field around a wall from potential flow, and sensors from datasheet noise models. Each effect can be switched, scaled or replaced independently. For a CFD-based ground truth, the same controller runs in the external simulator (see [external_sim](../external_sim/README.md)).
+The in-house simulator is a lightweight Python loop for designing controllers and generating training data quickly. Its strength is control over the physics. Rotor aerodynamics come from the fitted BEMT model, the wind field around a wall from potential flow, and sensors from datasheet noise models. Each effect can be switched, scaled or replaced independently. For a CFD-based ground truth, the same controller runs in the external simulator (see [external_sim/flare_live](../external_sim/flare_live/README.md)).
 
 ![3D wind flow field](../readme_assets/images/flow_field_3d.png)
 
@@ -9,7 +9,7 @@ The in-house simulator is a lightweight Python loop for designing controllers an
 | File | Role |
 |---|---|
 | `manager.py` | entry point: `Manager().set_up(disturbance_model=..., trajectory=..., dynamics=...)`, then `run(t_end)` |
-| `scenario.py`, `scenario_factory.py` | wire the trajectory, controller, dynamics, sensor and disturbance into a scenario. `dynamics` selects the simulator backend from `scenario_factory.DYNAMICS_BACKENDS`: `"in_house"`, or one of the CFD-based backends `"cfd_wall_contact"` (default), `"cfd_propeller_test_stand"`, `"cfd_wind_field_collector"` (see [external_sim](../external_sim/README.md)); a backend's module is imported only when it is selected |
+| `scenario.py`, `scenario_factory.py` | wire the trajectory, controller, dynamics, sensor and disturbance into a scenario. `dynamics` selects the simulator backend from `scenario_factory.DYNAMICS_BACKENDS`: `"in_house"`, or one of the CFD-based backends `"cfd_wall_contact"` (default), `"cfd_propeller_test_stand"`, `"cfd_wind_field_collector"` (see [external_sim/flare_live](../external_sim/flare_live/README.md)); a backend's module is imported only when it is selected |
 | `engine.py` | steps the scenario at a fixed `dt` |
 | `interface.py` | data contracts between the blocks: sensor data, dynamics output, controller output |
 | `sim_logger.py`, `logger_config.yaml` | log every block's signals. `logger_config.yaml` selects the training CSV columns; `dump_full_log` writes a full log to `data/runs/` |
@@ -35,5 +35,5 @@ The vehicle side comes from [drone](../drone/README.md):
 ## User guides
 - `simulation_user_guide.ipynb`: run a flight, plot it, and compare saved flights. The last cell makes the tracking figure and RMSE table in the [root README](../README.md).
 - `training_data_user_guide/`: batch generation of training logs (`data/training/<subfolder>`).
-- `wind_field_batch_generation.ipynb`: batch export of CFD wind fields from the external simulator (see [external_sim](../external_sim/README.md)).
+- `wind_field_batch_generation.ipynb`: batch export of CFD wind fields from the external simulator (see [external_sim/flare_live](../external_sim/flare_live/README.md)).
 - `simulation_paper_result_generator.ipynb`: paper figures.

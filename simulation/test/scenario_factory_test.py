@@ -34,7 +34,7 @@ class TestDynamicsBackends(unittest.TestCase):
         with patch.object(scenario_factory.importlib, "import_module", return_value=fake_module) as import_module:
             out = scenario_factory.Factory.make_dynamics_assembly(
                 "params", "prop", "dist", "state", 0.005, dynamics="cfd_propeller_test_stand")
-        import_module.assert_called_once_with("external_sim.propeller_test_stand")
+        import_module.assert_called_once_with("external_sim.flare_live.propeller_test_stand")
         built.assert_called_once_with("params", "prop", "dist", "state", 0.005)
         self.assertIs(out, built.return_value)
 

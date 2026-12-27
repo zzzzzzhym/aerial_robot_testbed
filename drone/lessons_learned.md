@@ -50,7 +50,7 @@ Force and moment are means of the measured disturbance after 3 s.
 
 So for the P600 in the CFD sim, most of the wind load comes from the airframe aerodynamics. The rotor model, and so the BEMT allocation, cannot remove that load. The estimator has to. The body and the rod were not tested separately. Most of the tracking loss from that load, however, came from a controller bug rather than from the load itself (section 4).
 
-`external_sim/main_process.py` has a switch `AIRFRAME_FLUID` (default `True`, scene unchanged); `False` disables both. The flights, scripts and logs are in `claude/cfd_sim_env_setup/` (WORKLOG, `task8_slides/compare_airframe.py`, `plot_airframe.py`); the logs are `data/runs/20261220_165325_s8_daiml_bemt_cap5_w-9,0,-1_free.csv`, `20261220_173205_s8_hub005_daiml_bemt_w-9,0,-1_free.csv` and `20261221_001058_s8_noair_daiml_bemt_w-9,0,-1_free.csv`. The hub-lowering code was removed after the test.
+`external_sim/flare_live/main_process.py` has a switch `AIRFRAME_FLUID` (default `True`, scene unchanged); `False` disables both. The flights, scripts and logs are in `claude/cfd_sim_env_setup/` (WORKLOG, `task8_slides/compare_airframe.py`, `plot_airframe.py`); the logs are `data/runs/20261220_165325_s8_daiml_bemt_cap5_w-9,0,-1_free.csv`, `20261220_173205_s8_hub005_daiml_bemt_w-9,0,-1_free.csv` and `20261221_001058_s8_noair_daiml_bemt_w-9,0,-1_free.csv`. The hub-lowering code was removed after the test.
 
 ## 4. Count the estimated disturbance in the acceleration error
 

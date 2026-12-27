@@ -1,6 +1,6 @@
 # CFD-based simulator (external_sim/): flarelive_client is not on PyPI. Install the wheel shipped
-# inside the Flare Live AppImage, see external_sim/README.md.
-# Legacy Message-control API (arcpy), still used by external_sim/aerocae_box_fall.py only:
+# inside the Flare Live AppImage, see external_sim/flare_live/README.md.
+# Legacy Message-control API (arcpy), still used by external_sim/flare_live/aerocae_box_fall.py only:
 aerocae-robotics-controller==0.2.4
 clarabel==0.11.1
 cvxopt==1.3.3

@@ -1,7 +1,7 @@
 import numpy as np
 
-import external_sim.flarelive_session as flarelive_session
-from external_sim.main_process import P600
+import external_sim.flare_live.flarelive_session as flarelive_session
+from external_sim.flare_live.main_process import P600
 
 
 class PropellerTestStand(P600):
