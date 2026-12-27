@@ -289,10 +289,12 @@ def compare_summary(cfg: dict, c: dict, runs_dir: str = None, show: bool = False
         ylabel, unit = SIGNALS[sig]
         ax.set_xticks(xs, xs_labels); ax.set_ylabel(f"{ylabel}\nRMSE {a:g}-{b:g} s [{unit}]"); ax.grid(axis="y", alpha=0.3)
         ax.set_ylim(0, None)
-    axes[0, 0].legend(frameon=False, fontsize=8, ncol=len(labels), loc="upper left", bbox_to_anchor=(0, 1.18))
+    top = 1 - 0.9 / fig.get_figheight()                         # room for the title and the legend row
+    fig.legend(*axes[0, 0].get_legend_handles_labels(), frameon=False, fontsize=9, ncol=len(labels),
+               loc="upper left", bbox_to_anchor=(0.01, top + 0.35 / fig.get_figheight()))
     if c.get("title"):
-        axes[0, 0].set_title(c["title"], loc="left", fontsize=12, fontweight="bold", pad=28)
-    fig.tight_layout()
+        fig.suptitle(c["title"], x=0.01, ha="left", fontsize=12, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, top))
     print(f"| signal | condition | " + " | ".join(labels) + " |")
     print("|---" * (2 + len(labels)) + "|")
     for sig in signals:

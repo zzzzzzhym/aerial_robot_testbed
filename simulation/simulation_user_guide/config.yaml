@@ -78,7 +78,8 @@ comparisons:
       "WIBA + BEMT": {logs: ["*_s9_fan3on300_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
 
   # Task step 12, closed-loop checkpoint (external_sim/flare_live/cfd_scenarios.py, observer in output space
-  # p_out = q_out = 300 for every method, figure-8 shifted +0.5 m; wall plane at x = -0.5 m). Baseline r0 = the probe.
+  # p_out = q_out = 300 for every method, figure-8 shifted +0.5 m; wall plane at x = -0.5 m). Baseline r0 = the probe
+  # flight (lateral wall: the probe stopped at 6.4 s, which covers the 6 s of that condition).
   lat_free:
     title: "Lateral wind (-9, 0, -1) m/s, no wall"
     t_end: 12.0
@@ -91,9 +92,9 @@ comparisons:
       "WIBA + BEMT": {logs: ["*_s12_lat_free_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
     output: claude/cfd_sim_env_setup/step12/fig_closed_loop_lat_free.png
   lat_wall:
-    title: "Lateral wind (-9, 0, -1) m/s, wall at 0.5 m"
-    t_end: 12.0
-    windows: [[0, 3], [3, 12]]
+    title: "Lateral wind (-9, 0, -1) m/s, wall at 0.5 m (6 s: the solver stops this flight at 6.4 s)"
+    t_end: 6.0
+    windows: [[0, 3], [3, 6]]
     signals: [position, force, torque]
     groups:
       "Baseline + BEMT (phi = 1)": {logs: ["*_s12_probe_lat_wall.csv", "*_s12_lat_wall_baseline_r1.csv"], family: baseline, estimator: baseline}
@@ -102,6 +103,28 @@ comparisons:
       "WIBA + BEMT": {logs: ["*_s12_lat_wall_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
     output: claude/cfd_sim_env_setup/step12/fig_closed_loop_lat_wall.png
 
+  vdn_free:
+    title: "Downward wind (-3, 0, -5) m/s, no wall"
+    t_end: 12.0
+    windows: [[0, 3], [3, 12]]
+    signals: [position, force, torque]
+    groups:
+      "Baseline + BEMT (phi = 1)": {logs: ["*_s12_probe_vdn_free.csv", "*_s12_vdn_free_baseline_r1.csv"], family: baseline, estimator: baseline}
+      "DAIML no BEMT": {logs: ["*_s12_vdn_free_daiml_no_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_no_bemt, estimator: daiml}
+      "DAIML + BEMT": {logs: ["*_s12_vdn_free_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
+      "WIBA + BEMT": {logs: ["*_s12_vdn_free_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
+    output: claude/cfd_sim_env_setup/step12/fig_closed_loop_vdn_free.png
+  vdn_wall:
+    title: "Downward wind (-3, 0, -5) m/s, wall at 0.5 m"
+    t_end: 12.0
+    windows: [[0, 3], [3, 12]]
+    signals: [position, force, torque]
+    groups:
+      "Baseline + BEMT (phi = 1)": {logs: ["*_s12_probe_vdn_wall.csv", "*_s12_vdn_wall_baseline_r1.csv"], family: baseline, estimator: baseline}
+      "DAIML no BEMT": {logs: ["*_s12_vdn_wall_daiml_no_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_no_bemt, estimator: daiml}
+      "DAIML + BEMT": {logs: ["*_s12_vdn_wall_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
+      "WIBA + BEMT": {logs: ["*_s12_vdn_wall_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
+    output: claude/cfd_sim_env_setup/step12/fig_closed_loop_vdn_wall.png
   step12_summary:
     kind: summary
     title: "Closed-loop tracking and online estimation, CFD figure-8 (mean of seeds, min-max)"
@@ -109,7 +132,9 @@ comparisons:
     signals: [position, force, torque]
     of:
       "lateral, no wall": lat_free
-      "lateral, wall": lat_wall
+      "lateral, wall (3-6 s)": lat_wall
+      "downward, no wall": vdn_free
+      "downward, wall": vdn_wall
     output: claude/cfd_sim_env_setup/step12/fig_closed_loop_summary.png
 
   # README figures (moved here from the former simulation_user_guide.ipynb): full-log dumps of the CFD-based
