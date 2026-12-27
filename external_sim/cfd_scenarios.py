@@ -91,16 +91,25 @@ def install_fans(fans: Fans, P600) -> None:
     P600.set_motor_throttles = throttles_with_fans
 
 
-def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.0, use_inflow: bool = True):
-    """Manager with the scene, the controller set to the chosen estimator (DAIML or WIBA checkpoint `model`) and its
-    observer. Returns (sim, estimator object)."""
+def baseline_like(model: str):
+    """phi = 1 estimator with the label normalization (mean, scale) of the DAIML checkpoint `model`, so it runs the
+    same observer as that model (R, P0, Q act in normalized label units) and only the basis differs."""
+    axes = de.DaimlDisturbanceEstimator(model, 0.01).axes
+    return de.BaselineDisturbanceEstimator(0.01, [u.mean for u in axes], [u.scale for u in axes])
+
+
+def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.0, use_inflow: bool = True,
+           omega: float = 1.0):
+    """Manager with the scene, the controller set to the chosen estimator (DAIML or WIBA checkpoint `model`, or the
+    phi = 1 baseline with DAIML `model`'s label normalization) and its observer. omega: figure-8 lap rate [rad/s]
+    (1: the Neural-Fly lap, 2 pi s). Returns (sim, estimator object)."""
     sc = SCENARIOS[scenario]
     if sc["fans"] is not None:
         import external_sim.main_process as main_process
         install_fans(Fans(*sc["fans"]), main_process.P600)
     sim = manager.Manager(); sim.auto_dump_full_log = False
     wall = np.array([NO_WALL_X if sc["wall"] is None else sc["wall"], 0.0, 0.0])
-    sim.set_up(trajectory=drone.trajectory.NeuralFlyFigure8(x_offset=sc["x_offset"]),
+    sim.set_up(trajectory=drone.trajectory.NeuralFlyFigure8(omega=omega, x_offset=sc["x_offset"]),
                disturbance_model=drone.disturbance_model.WindEffectNearWall(wall_origin=wall,
                                                                            u_free=np.array(sc["wind"])),
                dynamics="cfd_wall_contact")
@@ -109,7 +118,10 @@ def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.
     ctrl.is_measuring_applied_wrench = True
     ctrl.is_using_inflow_model = use_inflow
     ctrl.is_compensating_torque_disturbance = True
-    if estimator == "wiba":
+    if estimator == "baseline":   # phi = 1 (pure adaptive, Neural-Fly constant), label normalization of DAIML `model`
+        est = ctrl.baseline_disturbance_estimator = baseline_like(model)
+        ctrl.disturbance_estimator_choice = C.BASELINE
+    elif estimator == "wiba":
         est = ctrl.wiba_disturbance_estimator = de.WIBADisturbanceEstimator(model, 0.01)
         ctrl.disturbance_estimator_choice = C.WIBA
     else:
@@ -123,19 +135,21 @@ def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--scenario", required=True, choices=list(SCENARIOS))
-    ap.add_argument("--estimator", required=True, choices=["daiml", "wiba"])
-    ap.add_argument("--model", required=True, help="checkpoint name in learning/model")
+    ap.add_argument("--estimator", required=True, choices=["daiml", "wiba", "baseline"])
+    ap.add_argument("--model", required=True,
+                    help="checkpoint name in learning/model (baseline: DAIML checkpoint whose label normalization it uses)")
     ap.add_argument("--no_inflow", action="store_true", help="controller without the inflow model (DAIML no BEMT)")
     ap.add_argument("--output_prior", type=float, default=300.0,
                     help="p_out = q_out of the output-space observer; 0: per-coefficient P0 = Q = I")
+    ap.add_argument("--omega", type=float, default=1.0, help="figure-8 lap rate [rad/s]; 1 = Neural-Fly lap")
     ap.add_argument("--t_end", type=float, default=12.0)
     ap.add_argument("--vtk_dir", default=str(FL3_VTK_DIR), help="background wind-field library")
     ap.add_argument("--tag", required=True)
     a = ap.parse_args()
     flarelive_session.WIND_FIELD_VTK_DIR = type(flarelive_session.APP_DIR)(a.vtk_dir)
-    sim, est = set_up(a.scenario, a.estimator, a.model, a.output_prior, not a.no_inflow)
+    sim, est = set_up(a.scenario, a.estimator, a.model, a.output_prior, not a.no_inflow, a.omega)
     print(f"SCENARIO {a.tag}: {a.scenario} {SCENARIOS[a.scenario]} estimator={a.estimator} model={a.model} "
-          f"inflow={not a.no_inflow} output_prior={a.output_prior}", flush=True)
+          f"inflow={not a.no_inflow} output_prior={a.output_prior} omega={a.omega}", flush=True)
     t0, status = time.perf_counter(), "ok"
     try:
         sim.run(a.t_end)

@@ -34,14 +34,14 @@ class TestFans(unittest.TestCase):
 
 
 class TestSetUp(unittest.TestCase):
-    def set_up(self, scenario, estimator, output_prior=300.0):
+    def set_up(self, scenario, estimator, output_prior=300.0, omega=1.0):
         sim = MagicMock()
         with patch.object(cs.manager, "Manager", return_value=sim), \
                 patch.object(cs.de, "WIBADisturbanceEstimator") as wiba, \
                 patch.object(cs.de, "DaimlDisturbanceEstimator") as daiml, \
                 patch.object(cs, "install_fans") as install, \
                 patch.object(cs.drone.disturbance_model, "WindEffectNearWall") as wind:
-            out = cs.set_up(scenario, estimator, "m", output_prior)
+            out = cs.set_up(scenario, estimator, "m", output_prior, omega=omega)
         self.wind = wind.call_args.kwargs
         return sim, out[1], wiba, daiml, install
 
@@ -50,8 +50,13 @@ class TestSetUp(unittest.TestCase):
         kw = sim.set_up.call_args.kwargs
         self.assertEqual(kw["dynamics"], "cfd_wall_contact")
         self.assertEqual(kw["trajectory"].x_offset, 0.5)
+        self.assertEqual(kw["trajectory"].omega, 1.0)
         np.testing.assert_array_equal(self.wind["wall_origin"], [-0.5, 0.0, 0.0])
         np.testing.assert_array_equal(self.wind["u_free"], [-7.0, 0.0, -1.0])
+
+    def test_lap_rate(self):
+        sim, *_ = self.set_up("free", "daiml", omega=2.0)
+        self.assertEqual(sim.set_up.call_args.kwargs["trajectory"].lap_period, np.pi)
 
     def test_free_scene_has_no_wall_and_no_fans(self):
         sim, _, _, _, install = self.set_up("free", "wiba")
@@ -76,6 +81,20 @@ class TestSetUp(unittest.TestCase):
         sim, est, wiba, daiml, _ = self.set_up("free", "daiml", output_prior=0)
         self.assertIs(est, daiml.return_value)
         est.use_output_space_observer.assert_not_called()
+
+    def test_baseline_uses_the_controllers_phi_one_estimator(self):
+        unit = MagicMock(mean=-1.5, scale=0.4)
+        with patch.object(cs.de, "BaselineDisturbanceEstimator") as base:
+            sim, est, wiba, daiml, _ = self.set_up("fan_gust", "baseline")
+        ctrl = sim.scenario.controller
+        self.assertIs(est, base.return_value)
+        self.assertIs(ctrl.baseline_disturbance_estimator, est)
+        daiml.assert_called_once_with("m", 0.01)   # the label normalization comes from the DAIML checkpoint
+        mean, scale = base.call_args.args[1:]
+        self.assertEqual(len(mean), len(daiml.return_value.axes))
+        self.assertEqual(ctrl.disturbance_estimator_choice, cs.drone.controller.DisturbanceEstimatorChoice.BASELINE)
+        est.use_output_space_observer.assert_called_once_with(300.0)
+        wiba.assert_not_called()
 
 
 if __name__ == "__main__":

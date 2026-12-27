@@ -269,6 +269,16 @@ class TestOutputSpaceObserver(unittest.TestCase):
                 self.assertAlmostEqual(np.mean(np.einsum("ni,ij,nj->n", Pw, unit.p_cov, Pw)), p_out, places=6)
                 self.assertAlmostEqual(np.mean(np.einsum("ni,ij,nj->n", Pw, unit.q, Pw)), q_out, places=6)
 
+    def test_baseline_output_space_observer_is_p_out_on_the_constant(self):
+        est = de.BaselineDisturbanceEstimator(0.01)
+        est.use_output_space_observer(300.0)
+        for unit in est.axes:
+            np.testing.assert_array_equal(unit.p_cov, [[300.0]]); np.testing.assert_array_equal(unit.q, [[300.0]])
+        est.step_disturbance(np.zeros(6), np.zeros(6))
+        self.assertEqual(est.realized_gain[0][0], 300.0)
+        est = de.BaselineDisturbanceEstimator(0.01, np.full(6, -1.5), np.full(6, 0.4))
+        self.assertEqual((est.f_x.mean, est.tq_z.scale), (-1.5, 0.4))
+
     def test_step_whitens_the_kernel_and_records_the_realized_gain(self):
         B = np.diag([30.0, 0.5, 2.0])
         W, _ = de.basis_whitening(self.X @ B.T)

@@ -295,12 +295,17 @@ class BaselineDisturbanceEstimator(AdaptiveBasisDisturbanceEstimator):
     """Baseline disturbance estimator: equivalent to using a kernel of 1, the a_hat will be the disturbance.
     This is equivalent to Neural-Fly constant example in the paper. This is a pure adaptive disturbance estimator that takes control error as estimation input and assumes disturbance is constant.
     """
-    def __init__(self, dt: float) -> None:
-        # equivalent to using a kernel of 1, the a_hat will be the disturbance
-        super().__init__(dt, 1, 1)
+    def __init__(self, dt: float, mean=np.zeros(6), scale=np.ones(6)) -> None:
+        # equivalent to using a kernel of 1, the a_hat will be the disturbance. mean, scale: label normalization
+        # (raw - mean) * scale, e.g. a learned model's, so the observer (R, P0, Q in label units) is the same as that model's
+        super().__init__(dt, 1, 1, mean, scale)
 
     def step_disturbance(self, measured_disturbance: np.ndarray, tracking_error: np.ndarray) -> None:
         self.step_axes(np.array([[1]]), np.array([[1]]), measured_disturbance, tracking_error)
+
+    def use_output_space_observer(self, p_out: float, q_out: float = None) -> None:
+        """The constant basis phi = 1 is already white on any data (E[phi^2] = 1, W = [[1]]): P0 = p_out, Q = q_out."""
+        self.set_output_space_observer(np.eye(1), p_out, p_out if q_out is None else q_out)
 
     
 class SimpleNetDisturbanceEstimator(BaselineDisturbanceEstimator):
