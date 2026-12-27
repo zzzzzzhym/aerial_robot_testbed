@@ -1,0 +1,98 @@
+# Simulation user guide config: settings for simulation_user_guide.py (the notebook only calls run()).
+#
+# Which task to run: run | inspect | compare
+selected_task: compare
+
+# -----------------------------------------------------------------------------------------------------------------
+# run: fly one scenario. Every logged field is saved to data/runs/<timestamp>.csv (git-ignored).
+# -----------------------------------------------------------------------------------------------------------------
+run:
+  # simulator backend (simulation/scenario_factory.DYNAMICS_BACKENDS): default (= the Manager default,
+  # cfd_wall_contact, the CFD), in_house, cfd_wall_contact, ...
+  dynamics: default
+  t_end: 6.0
+  disturbance_model:
+    # WindEffectNearWall | AggregatedDisturbance | Free (debug only)
+    type: WindEffectNearWall
+    wall_distance: 0.5        # wall plane at x = -wall_distance; 100.0 = no wall
+    wind: [0.0, 0.0, -5.0]    # free stream [m/s]
+  # drone.trajectory class + constructor args, e.g. NeuralFlyFigure8 [], Figure8 [5],
+  # RandomWaypointsInConstrainedSpace [200, false], CircleYZ [], StraightNegativeX [], Hover []
+  trajectory:
+    type: NeuralFlyFigure8
+    args: []
+  plot: true
+  # plotter.Plotter methods to show; "all" = Plotter.make_plots. To pop out single figures, e.g.
+  # [plot_disturbance_force, plot_rotor, plot_3d_trace, plot_task_trajectory, plot_force_and_torque]
+  plots: [all]
+
+# -----------------------------------------------------------------------------------------------------------------
+# inspect: wind and rotor forces at one time step of a saved flight, compared with the fitted BEMT blade model.
+# -----------------------------------------------------------------------------------------------------------------
+inspect:
+  log: latest                 # latest dump in data/runs, or a file name / glob there
+  t: 0.6                      # [s]
+  lookup_table: p600_single_rotor_quadratic
+  is_ccw: [false, true, false, true]
+  bemt_fitted_params: [19.788, 4.183, 0.011, 5.989]   # cl_1, cl_2, cd, alpha_0 [deg]
+
+# -----------------------------------------------------------------------------------------------------------------
+# compare: logged flights side by side.
+#   kind: tracking (default) | xz_traces
+#   groups: label -> {logs: [file name or glob in data/runs, ...], seeds: [...] (expands "{seed}" in logs),
+#                     family: baseline | daiml_bemt | daiml_no_bemt | wiba (fixed colour) or color: "#rrggbb",
+#                     estimator: applied (what the controller compensated, default) | daiml | wiba | baseline}
+#   Each log resolves to the latest matching file that is at least min_duration long (default t_end - 0.2 s).
+#   signals: position (|e_x|), force / torque (|estimate - measured disturbance|, body frame)
+#   windows: extra RMSE windows [s] next to "whole"; shade: time spans to grey out (e.g. fan gusts)
+#   smooth: display-only moving RMS per signal [s] (default position 0, force 0.2, torque 0.2); bars use raw data
+#   output: figure path relative to the repo root (optional)
+# -----------------------------------------------------------------------------------------------------------------
+selected_comparison: cfd_free_space
+
+comparisons:
+  # CFD estimator evaluation, task step 9 (external_sim/flare_live/cfd_scenarios.py, observer in output space
+  # p_out = q_out = 300): phi = 1 baseline vs DAIML + BEMT vs WIBA + BEMT, 4 basis functions each
+  cfd_free_space:
+    title: "Free space, wind (-3, 0, 0) m/s"
+    t_end: 12.0
+    windows: [[0, 3], [3, 12]]
+    signals: [position, force, torque]
+    groups:
+      "Baseline + BEMT (phi = 1)": {logs: ["*_s9_free3on300_baseline_r{seed}.csv"], seeds: [0, 1], family: baseline, estimator: baseline}
+      "DAIML + BEMT": {logs: ["*_s9_free3on300_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
+      "WIBA + BEMT": {logs: ["*_s9_free3on300_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
+    output: claude/cfd_sim_env_setup/step12/fig_guide_cfd_free_space.png
+
+  cfd_fan_gust:
+    title: "Fan gusts in wind (-3, 0, 0) m/s: 3 fans on 4-6.5 s and 8.5-11 s"
+    t_end: 12.0
+    windows: [[0, 3], [3, 4], [4, 12]]
+    shade: [[4.0, 6.5], [8.5, 11.0]]
+    signals: [position, force, torque]
+    groups:
+      "Baseline + BEMT (phi = 1)": {logs: ["*_s9_fan3on300_baseline_r{seed}.csv"], seeds: [0, 1], family: baseline, estimator: baseline}
+      "DAIML + BEMT": {logs: ["*_s9_fan3on300_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
+      "WIBA + BEMT": {logs: ["*_s9_fan3on300_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
+
+  # README figures (moved here from the former simulation_user_guide.ipynb): full-log dumps of the CFD-based
+  # simulator, Neural-Fly figure-8, wind (-9, 0, -1) m/s.
+  # Root README: DAIML vs WIBA, both with force + torque compensation.
+  readme_daiml_vs_wiba:
+    kind: xz_traces
+    title: "Neural-Fly figure-8 in the CFD-based simulator, wind (-9, 0, -1) m/s"
+    groups:
+      "DAIML, force + torque": {logs: ["20261122_174928.csv"]}
+      "WIBA, force + torque": {logs: ["20261123_001938.csv"]}
+    output: readme_assets/images/figure8_cfd_daiml_vs_wiba.png
+
+  # drone/lessons_learned.md: DAIML without vs with the disturbance-torque compensation (the torque estimate runs
+  # in both; only the second run feeds it back).
+  readme_torque_compensation:
+    kind: xz_traces
+    title: "Neural-Fly figure-8 in the CFD-based simulator, wind (-9, 0, -1) m/s"
+    with_pitch_error: true
+    groups:
+      "DAIML, force only": {logs: ["20261122_173251.csv"]}
+      "DAIML, force + torque": {logs: ["20261122_174928.csv"]}
+    output: drone/readme_assets/images/figure8_cfd_torque_compensation.png

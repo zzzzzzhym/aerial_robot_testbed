@@ -10,7 +10,7 @@ Tuning variables live in ``config.yaml`` next to this file. Run from the command
 Notes:
 - Turning off the disturbance observer is not a requirement. Any given controller output
   can correspond to a disturbance force.
-- Run the scenario in ``simulation_user_guide.ipynb`` first to make sure the drone does
+- Run the scenario in ``simulation_user_guide`` (task ``run``) first to make sure the drone does
   not hit the wall. Adjust the wall distance based on performance.
 - Use the same trajectory in every condition (same setting as the Neural Fly paper).
 - ``RandomWaypointsInConstrainedSpace`` flies in a constrained 3D space in front of a wall.

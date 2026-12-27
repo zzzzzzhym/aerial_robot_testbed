@@ -33,7 +33,7 @@ The vehicle side comes from [drone](../drone/README.md):
 - **Sensor model** (`drone/imu_model.py`, `drone/sensor.py`): IMU turn-on bias, noise density and axis misalignment from the Epson M-G365 datasheet, plus vibration-induced banded harmonics. The controller sees the noisy body rate (`sensed_omega`).
 
 ## User guides
-- `simulation_user_guide.ipynb`: run a flight, plot it, and compare saved flights. The last cell makes the tracking figure and RMSE table in the [root README](../README.md).
+- [`simulation_user_guide/`](simulation_user_guide/) (`config.yaml` + `simulation_user_guide.py` + a launcher notebook): run a flight, inspect it, and compare saved flights: position error and disturbance-force / torque estimate error over time (left) with their RMSE per time window (right), several logs per group (repeats, seeds). The comparisons `readme_daiml_vs_wiba` and `readme_torque_compensation` make the tracking figures and RMSE tables of the [root README](../README.md) and `drone/lessons_learned.md`.
 - `training_data_user_guide/`: batch generation of training logs (`data/training/<subfolder>`).
 - `wind_field_batch_generation.ipynb`: batch export of CFD wind fields from the external simulator (see [external_sim/flare_live](../external_sim/flare_live/README.md)).
 - `simulation_paper_result_generator.ipynb`: paper figures.

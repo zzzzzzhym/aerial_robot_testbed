@@ -108,7 +108,7 @@ The figures in this README and the module READMEs are produced by the last cell 
 
 | Figures | Notebook |
 |---|---|
-| figure-8 tracking and RMSE tables (root README, `drone/lessons_learned.md`) | `simulation/simulation_user_guide.ipynb` |
+| figure-8 tracking and RMSE tables (root README, `drone/lessons_learned.md`) | `simulation/simulation_user_guide/` (`config.yaml` comparisons `readme_daiml_vs_wiba`, `readme_torque_compensation`) |
 | estimator comparison | `drone/disturbance_estimator_user_guide.ipynb` |
 | rotor force in wind | `inflow_model/propeller_lookup_table_users_guide.ipynb` |
 | CL/CD correction | `learning/bemt_traditional_fit/single_propeller_param_fitter_users_guide.ipynb` |
