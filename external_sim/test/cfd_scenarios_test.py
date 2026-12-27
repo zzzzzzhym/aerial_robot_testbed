@@ -34,14 +34,14 @@ class TestFans(unittest.TestCase):
 
 
 class TestSetUp(unittest.TestCase):
-    def set_up(self, scenario, estimator, output_prior=300.0, omega=1.0):
+    def set_up(self, scenario, estimator, output_prior=300.0, omega=1.0, **kw):
         sim = MagicMock()
         with patch.object(cs.manager, "Manager", return_value=sim), \
                 patch.object(cs.de, "WIBADisturbanceEstimator") as wiba, \
                 patch.object(cs.de, "DaimlDisturbanceEstimator") as daiml, \
                 patch.object(cs, "install_fans") as install, \
                 patch.object(cs.drone.disturbance_model, "WindEffectNearWall") as wind:
-            out = cs.set_up(scenario, estimator, "m", output_prior, omega=omega)
+            out = cs.set_up(scenario, estimator, "m", output_prior, omega=omega, **kw)
         self.wind = wind.call_args.kwargs
         return sim, out[1], wiba, daiml, install
 
@@ -95,6 +95,34 @@ class TestSetUp(unittest.TestCase):
         self.assertEqual(ctrl.disturbance_estimator_choice, cs.drone.controller.DisturbanceEstimatorChoice.BASELINE)
         est.use_output_space_observer.assert_called_once_with(300.0)
         wiba.assert_not_called()
+
+    def test_wind_and_wall_overrides(self):
+        sim, *_ = self.set_up("free", "daiml", wind=(-2.0, 0.0, -5.0), wall=-0.5)
+        np.testing.assert_array_equal(self.wind["u_free"], [-2.0, 0.0, -5.0])
+        np.testing.assert_array_equal(self.wind["wall_origin"], [-0.5, 0.0, 0.0])
+        self.assertEqual(sim.set_up.call_args.kwargs["trajectory"].x_offset, cs.WALL_X_OFFSET)
+        sim, *_ = self.set_up("wall", "daiml", wall=None)
+        self.assertLess(self.wind["wall_origin"][0], -10)
+        self.assertEqual(sim.set_up.call_args.kwargs["trajectory"].x_offset, 0.0)
+
+
+class TestFieldSubstitutes(unittest.TestCase):
+    def test_missing_wall_field_is_a_scaled_collected_field(self):
+        import external_sim.cfd_wind_field_lookup.vtk_reader as vr
+        calls = []
+
+        def fake_load(self, wind, wall_distance=None):
+            calls.append((tuple(wind), wall_distance))
+            self.mesh = MagicMock(point_data={"velocity": np.array([[-7.0, 0.0, -1.0]])})
+            self.free_stream_velocity = np.array(wind, float)
+        with patch.object(vr.VtkReader, "load_mesh_by_wind_velocity", fake_load):
+            cs.install_field_substitutes({(-9.0, 0.0, -1.0): ((-7.0, 0.0, -1.0), 9.0 / 7.0)})
+            r = vr.VtkReader("lib")
+            r.load_mesh_by_wind_velocity(np.array([-9.0, 0.0, -1.0]), -0.5)
+            np.testing.assert_allclose(r.mesh.point_data["velocity"], [[-9.0, 0.0, -9.0 / 7.0]])
+            np.testing.assert_array_equal(r.free_stream_velocity, [-9.0, 0.0, -1.0])
+            r.load_mesh_by_wind_velocity(np.array([-5.0, 0.0, 3.0]), -0.5)
+        self.assertEqual(calls, [((-7.0, 0.0, -1.0), -0.5), ((-5.0, 0.0, 3.0), -0.5)])
 
 
 if __name__ == "__main__":

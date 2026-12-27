@@ -44,6 +44,10 @@ SCENARIOS = {   # name -> free stream, wall x (None: free space), figure-8 x off
     "wall": dict(wind=(-7.0, 0.0, -1.0), wall=-0.5, x_offset=0.5, fans=None),
 }
 NO_WALL_X = -100.0               # WindEffectNearWall wall origin far away = free space
+WALL_X_OFFSET = 0.5              # figure-8 shift in x when a wall is at x = -0.5 (clear of the wall, as the wall scene)
+# Wall wind fields the solver could not collect (it stops without the drone, WORKLOG task step 8): wind -> (collected
+# wind, velocity scale). Only the background-wind lookup (the local-wind inputs) uses it; the flight itself is resolved.
+FIELD_SUBSTITUTES = {(-9.0, 0.0, -1.0): ((-7.0, 0.0, -1.0), 9.0 / 7.0)}
 FL3_VTK_DIR = flarelive_session.APP_DIR / "wind_field_vtk_fl3"    # wind-field library collected with Flare Live 3
 
 
@@ -91,6 +95,39 @@ def install_fans(fans: Fans, P600) -> None:
     P600.set_motor_throttles = throttles_with_fans
 
 
+def scene(scenario: str, wind=None, wall="preset") -> dict:
+    """The named scene, optionally with another free stream `wind` and/or wall: wall = "preset" keeps the scene's,
+    None removes it, a float puts the wall plane at that x (the figure-8 then moves +WALL_X_OFFSET, as in "wall")."""
+    sc = dict(SCENARIOS[scenario])
+    if wind is not None:
+        sc["wind"] = tuple(float(x) for x in wind)
+    if wall != "preset":
+        sc["wall"] = None if wall is None else float(wall)
+        sc["x_offset"] = 0.0 if wall is None else WALL_X_OFFSET
+    return sc
+
+
+def install_field_substitutes(substitutes=FIELD_SUBSTITUTES) -> None:
+    """Patch the wind-field reader (this process only) so a wall field missing from the library is the collected
+    field of `substitutes[wind][0]` scaled by `substitutes[wind][1]` (the free stream itself stays the requested one)."""
+    import external_sim.cfd_wind_field_lookup.vtk_reader as vr
+    load = vr.VtkReader.load_mesh_by_wind_velocity
+    if getattr(load, "is_substituting", False):
+        return
+
+    def load_substituted(self, wind_velocity, wall_distance=None):
+        key = tuple(float(x) for x in wind_velocity)
+        if key not in substitutes:
+            return load(self, wind_velocity, wall_distance)
+        source, scale = substitutes[key]
+        load(self, np.array(source, float), wall_distance)
+        self.mesh.point_data["velocity"] = np.asarray(self.mesh.point_data["velocity"]) * scale
+        self.free_stream_velocity = np.asarray(wind_velocity, dtype=float).copy()
+        print(f"wall field {key}: substituted by {source} x {scale:.3f}", flush=True)
+    load_substituted.is_substituting = True
+    vr.VtkReader.load_mesh_by_wind_velocity = load_substituted
+
+
 def baseline_like(model: str):
     """phi = 1 estimator with the label normalization (mean, scale) of the DAIML checkpoint `model`, so it runs the
     same observer as that model (R, P0, Q act in normalized label units) and only the basis differs."""
@@ -99,11 +136,13 @@ def baseline_like(model: str):
 
 
 def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.0, use_inflow: bool = True,
-           omega: float = 1.0):
+           omega: float = 1.0, wind=None, wall="preset"):
     """Manager with the scene, the controller set to the chosen estimator (DAIML or WIBA checkpoint `model`, or the
     phi = 1 baseline with DAIML `model`'s label normalization) and its observer. omega: figure-8 lap rate [rad/s]
-    (1: the Neural-Fly lap, 2 pi s). Returns (sim, estimator object)."""
-    sc = SCENARIOS[scenario]
+    (1: the Neural-Fly lap, 2 pi s). wind / wall: override the scene's (see scene()). Returns (sim, estimator object)."""
+    sc = scene(scenario, wind, wall)
+    if sc["wall"] is not None and tuple(sc["wind"]) in FIELD_SUBSTITUTES:
+        install_field_substitutes()
     if sc["fans"] is not None:
         import external_sim.main_process as main_process
         install_fans(Fans(*sc["fans"]), main_process.P600)
@@ -141,14 +180,18 @@ def main():
     ap.add_argument("--no_inflow", action="store_true", help="controller without the inflow model (DAIML no BEMT)")
     ap.add_argument("--output_prior", type=float, default=300.0,
                     help="p_out = q_out of the output-space observer; 0: per-coefficient P0 = Q = I")
+    ap.add_argument("--wind", default=None, help="free stream x,y,z [m/s] instead of the scene's")
+    ap.add_argument("--wall", default="preset", help="wall plane x [m] or 'none' instead of the scene's")
     ap.add_argument("--omega", type=float, default=1.0, help="figure-8 lap rate [rad/s]; 1 = Neural-Fly lap")
     ap.add_argument("--t_end", type=float, default=12.0)
     ap.add_argument("--vtk_dir", default=str(FL3_VTK_DIR), help="background wind-field library")
     ap.add_argument("--tag", required=True)
     a = ap.parse_args()
     flarelive_session.WIND_FIELD_VTK_DIR = type(flarelive_session.APP_DIR)(a.vtk_dir)
-    sim, est = set_up(a.scenario, a.estimator, a.model, a.output_prior, not a.no_inflow, a.omega)
-    print(f"SCENARIO {a.tag}: {a.scenario} {SCENARIOS[a.scenario]} estimator={a.estimator} model={a.model} "
+    wind = None if a.wind is None else [float(x) for x in a.wind.split(",")]
+    wall = a.wall if a.wall == "preset" else (None if a.wall.lower() == "none" else float(a.wall))
+    sim, est = set_up(a.scenario, a.estimator, a.model, a.output_prior, not a.no_inflow, a.omega, wind, wall)
+    print(f"SCENARIO {a.tag}: {a.scenario} {scene(a.scenario, wind, wall)} estimator={a.estimator} model={a.model} "
           f"inflow={not a.no_inflow} output_prior={a.output_prior} omega={a.omega}", flush=True)
     t0, status = time.perf_counter(), "ok"
     try:
