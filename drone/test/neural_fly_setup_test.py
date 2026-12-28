@@ -126,5 +126,40 @@ class TestSurgingFigure8(unittest.TestCase):
         self.assertLess(np.abs(acc[:, 2]).max(), 4.5)
 
 
+class TestWallPushAndSlide(unittest.TestCase):
+    def test_phases(self):
+        traj = trajectory.WallPushAndSlide(wall_x=-0.5, tip_offset_x=0.5, standoff=0.4, t_approach=3.0,
+                                           approach_duration=2.0, force=5.0, force_ramp=1.0, t_slide=6.5,
+                                           touch_gap=0.03)
+        np.testing.assert_allclose(traj.init_x, [0.43, 0.0, 0.0])
+        np.testing.assert_allclose(traj.init_v, np.zeros(3))
+        traj.step_reference_state(2.0)
+        self.assertEqual(traj.f_contact_d, 0.0)
+        traj.step_reference_state(4.0)                        # half way: cosine profile
+        self.assertAlmostEqual(traj.x_d[0], 0.23)
+        self.assertEqual(traj.f_contact_d, 0.0)
+        traj.step_reference_state(5.5)
+        self.assertAlmostEqual(traj.x_d[0], 0.03)             # approach ends 3 cm short of the wall
+        self.assertAlmostEqual(traj.f_contact_d, 2.5)
+        traj.step_reference_state(8.5)                        # half a slide period: lowest point
+        self.assertAlmostEqual(traj.f_contact_d, 5.0)
+        self.assertAlmostEqual(traj.x_d[2], -0.6)
+        np.testing.assert_allclose(traj.contact_normal, [1.0, 0.0, 0.0])
+        self.assertEqual(traj.get_log_data()["f_contact_d"], 5.0)
+
+    def test_derivatives_consistent_by_finite_difference(self):
+        traj = trajectory.WallPushAndSlide()
+        h = 1e-6
+        for t in [1.0, 3.4, 4.2, 6.1, 9.3]:
+            traj.step_reference_state(t + h)
+            plus = [traj.x_d, traj.v_d, traj.x_d_dot2, traj.x_d_dot3]
+            traj.step_reference_state(t - h)
+            minus = [traj.x_d, traj.v_d, traj.x_d_dot2, traj.x_d_dot3]
+            traj.step_reference_state(t)
+            derivs = [traj.v_d, traj.x_d_dot2, traj.x_d_dot3, traj.x_d_dot4]
+            for p, m, d in zip(plus, minus, derivs):
+                np.testing.assert_allclose((p - m)/(2*h), d, atol=1e-4)
+
+
 if __name__ == '__main__':
     unittest.main()

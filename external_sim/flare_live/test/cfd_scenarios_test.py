@@ -114,6 +114,48 @@ class TestSetUp(unittest.TestCase):
         self.assertEqual(sim.set_up.call_args.kwargs["trajectory"].x_offset, 0.0)
 
 
+class TestContact(unittest.TestCase):
+    def test_contact_scene_flies_the_wall_task_with_contact_sensing(self):
+        sim = MagicMock()
+        with patch.object(cs.manager, "Manager", return_value=sim), \
+                patch.object(cs.de, "DaimlDisturbanceEstimator"), \
+                patch.object(cs.drone.disturbance_model, "WindEffectNearWall") as wind:
+            cs.set_up("contact", "daiml", "m", contact_force=4.0, k_force=0.5)
+        traj = sim.set_up.call_args.kwargs["trajectory"]
+        self.assertIsInstance(traj, cs.drone.trajectory.WallPushAndSlide)
+        self.assertEqual((traj.wall_x, traj.force), (-0.5, 4.0))
+        np.testing.assert_array_equal(wind.call_args.kwargs["wall_origin"], [-0.5, 0.0, 0.0])
+        ctrl = sim.scenario.controller
+        self.assertEqual(ctrl.k_contact_force, 0.5)
+        self.assertTrue(callable(ctrl.contact_wrench_source))
+
+    def test_contact_wrench_only_in_contact(self):
+        traj = cs.drone.trajectory.WallPushAndSlide(wall_x=-0.5)
+        dyn = MagicMock()
+        dyn.get_extended_world_perception.return_value.contact_force = np.array([2.0, 0.0, 1.0])
+        dyn.get_dynamics_output.return_value = MagicMock(position=np.array([0.4, 0.0, 0.0]), pose=np.eye(3))
+        traj.step_reference_state(1.0)                                    # hovering, tip 0.4 m off the wall (0.5 m rod)
+        f, lever = cs.contact_wrench(dyn, traj, -1.0)
+        np.testing.assert_array_equal(f, np.zeros(3))
+        np.testing.assert_array_equal(lever, cs.TIP_BODY)
+        dyn.get_dynamics_output.return_value.position = np.array([0.01, 0.0, 0.0])   # tip at the wall
+        np.testing.assert_array_equal(cs.contact_wrench(dyn, traj, -1.0)[0], [-2.0, 0.0, -1.0])
+        dyn.get_dynamics_output.return_value.position = np.array([0.4, 0.0, 0.0])
+        traj.step_reference_state(6.0)                                    # pushing
+        np.testing.assert_array_equal(cs.contact_wrench(dyn, traj, 1.0)[0], [2.0, 0.0, 1.0])
+
+    def test_contact_summary(self):
+        n = 1000
+        L = {"f_contact_normal": [[5.0, 0.0, 0.0]] * n, "f_contact_d": [5.0] * n, "e_x": [[0.0, 0.0, 0.1]] * n}
+        L["f_contact_normal"][-100:] = [[0.0, 0.0, 0.0]] * 100
+        out = cs.contact_summary(L, 1.0)
+        self.assertIn("lost 0.23", out)          # 0.5 s mean below 0.5 N on the last ~75 of the 350 samples after 6.5 s
+        self.assertIn("z rmse 0.100", out)
+        L["f_contact_normal"] = [[10.0 if i % 5 == 0 else 0.0, 0.0, 0.0] for i in range(n)]   # impulses, 2 N average
+        L["f_contact_d"] = [2.0] * n
+        self.assertIn("mean 1.96 N, lost 0.00", cs.contact_summary(L, 1.0))
+
+
 class TestFieldSubstitutes(unittest.TestCase):
     def test_missing_wall_field_is_a_scaled_collected_field(self):
         import external_sim.flare_live.cfd_wind_field_lookup.vtk_reader as vr

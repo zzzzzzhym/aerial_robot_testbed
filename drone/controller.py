@@ -63,6 +63,18 @@ class DroneController(simulation.scenario.Controller):
         # table at the sensed rotor speeds and local wind); False: the wrench COMMANDED at the last step, which also
         # counts rotor lag and saturation (commands the rotors cannot follow) as disturbance.
         self.is_measuring_applied_wrench = True
+        # wall contact (force-control tasks, e.g. drone.trajectory.WallPushAndSlide): contact_wrench_source() gives
+        # the measured contact force on the drone (inertial frame [N]) and its lever arm (body frame [m]), or None
+        # (no contact sensing). With a source the contact wrench is taken out of the measured disturbance, so the
+        # estimators see the aerodynamics only, and a reference with f_contact_d > 0 switches the axis along its
+        # contact_normal from position to force control (contact_force_feedback).
+        self.contact_wrench_source = None
+        self.contact_force = np.zeros(3)
+        self.contact_lever = np.zeros(3)
+        self.k_contact_force = 1.0     # contact-force feedback gain [-]; 0: feedforward of the desired force only
+        # velocity damping along the wall normal in force control [N/(m/s)]: the closing speed under the push F_d is
+        # about F_d / k_contact_damping (0.2 m/s at 5 N), so the rod does not bounce off a rigid wall
+        self.k_contact_damping = 25.0
         print("DroneController: using inflow model: ", self.is_using_inflow_model)
         print("DroneController: closed-loop disturbance estimator: ", self.disturbance_estimator_choice.name)
 
@@ -169,6 +181,7 @@ class DroneController(simulation.scenario.Controller):
         self._log_data[name] = value.copy() if hasattr(value, 'copy') else value
 
     def step(self, sensor_data: simulation.interface.SensorData, ref: trajectory.TrajectoryReference):
+        self.step_contact_wrench()
         self.step_tracking_error(sensor_data, ref)
         self.step_disturbance_estimator(sensor_data)
         # if not self.is_warmed_up:
@@ -351,6 +364,30 @@ class DroneController(simulation.scenario.Controller):
         wrench = self.params.m_thrust_to_wrench @ thrust
         return np.array([0.0, 0.0, wrench[0]]), wrench[1:]
 
+    def step_contact_wrench(self) -> None:
+        """Read the measured contact wrench (contact_wrench_source) for this tick."""
+        if self.contact_wrench_source is not None:
+            force, lever = self.contact_wrench_source()
+            self.contact_force, self.contact_lever = np.asarray(force, float), np.asarray(lever, float)
+            self._log("f_contact_measured", self.contact_force)
+
+    def contact_force_feedback(self, sensor_data: simulation.interface.SensorData,
+                               ref: trajectory.TrajectoryReference, f_feedback: np.ndarray) -> np.ndarray:
+        """Hybrid force / position control at a wall. While the reference asks for a contact force
+        (ref.f_contact_d = F_d > 0), the feedback along the wall normal n (ref.contact_normal, pointing from the wall to
+        the drone) is replaced by the push
+            f_n = -F_d - k_F (F_d - F_n) - k_c (v - v_d) . n,      F_n = (measured contact force on the drone) . n
+        and the tangential feedback is kept. The gravity / acceleration feedforward and the disturbance compensation
+        act on every axis as usual, so in steady contact F_n - F_d = (estimated - true aerodynamic force along n) /
+        (1 + k_F): the force error measures the disturbance estimate along the wall normal."""
+        f_d_n = float(getattr(ref, "f_contact_d", 0.0))
+        if f_d_n <= 0.0:
+            return f_feedback
+        n = np.asarray(ref.contact_normal, float)
+        f_n = (-f_d_n - self.k_contact_force*(f_d_n - self.contact_force @ n)
+               - self.k_contact_damping*((sensor_data.v - ref.v_d) @ n))
+        return f_feedback - (f_feedback @ n)*n + f_n*n
+
     def get_sensed_disturbance(self, sensor_data: simulation.interface.SensorData):
         """Disturbance force and torque in body frame: rigid-body wrench minus the rotor wrench, applied
         (is_measuring_applied_wrench) or commanded at the last step"""
@@ -371,11 +408,16 @@ class DroneController(simulation.scenario.Controller):
             + utils.get_hat_map(sensor_data.omega) @ self.params.inertia @ sensor_data.omega
             - torque_rotor
         )
-    
+        if getattr(self, "contact_wrench_source", None) is not None:     # aerodynamics only: remove the contact
+            f_contact_body = sensor_data.pose.T @ self.contact_force
+            f_disturb = f_disturb - f_contact_body
+            tq_disturbance = tq_disturbance - np.cross(self.contact_lever, f_contact_body)
+
         return np.hstack((f_disturb, tq_disturbance))
 
     def step_desired_force(self, sensor_data: simulation.interface.SensorData, ref: trajectory.TrajectoryReference, can_sense_jerk: bool=False, can_plan_jerk: bool=False):
         f_feedback = -params.Control.k_x*self.e_x - params.Control.k_v*self.e_v
+        f_feedback = self.contact_force_feedback(sensor_data, ref, f_feedback)
         f_feedback = utils.saturate_vector_norm(f_feedback, self.max_f_feedback)
 
         f_disturb_compensation = np.array([0.0, 0.0, 0.0])

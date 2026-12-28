@@ -190,6 +190,61 @@ class SurgingFigure8(NeuralFlyFigure8):
         self.x_d_dot4 = g[4]*d1**4 + 6*g[3]*d1**2*d2 + g[2]*(3*d2**2 + 4*d1*d3) + g[1]*d4
 
 
+class WallPushAndSlide(TrajectoryReference):
+    """Wall-contact task for an end effector (a rod along body -x, tip tip_offset_x ahead of the centre) and a wall
+    plane at x = wall_x with its normal +x toward the drone:
+      hover     t < t_approach: at the standoff (tip `standoff` from the wall), yaw 0 so the rod points at the wall
+      approach  t_approach .. t_touch = t_approach + approach_duration: cosine profile to touch_gap short of the wall
+      push      t >= t_touch: desired normal contact force f_contact_d, ramped linearly 0 -> force over force_ramp
+                (the force controller closes the last touch_gap at a damped speed)
+      slide     t >= t_slide: along the wall, z_d = z0 - slide_amplitude (1 - cos(2 pi (t - t_slide) / slide_period))
+    f_contact_d > 0 asks the controller to regulate the force along contact_normal instead of the position (hybrid
+    force / position control, drone.controller.DroneController.contact_force_feedback); the x reference then stays at
+    the touching position.
+    """
+    def __init__(self, wall_x: float = -0.5, tip_offset_x: float = 0.5, standoff: float = 0.4, t_approach: float = 3.0,
+                 approach_duration: float = 2.0, force: float = 5.0, force_ramp: float = 1.0, t_slide: float = 6.5,
+                 slide_amplitude: float = 0.3, slide_period: float = 4.0, z0: float = 0.0,
+                 touch_gap: float = 0.03) -> None:
+        super().__init__()
+        self.wall_x, self.tip_offset_x, self.standoff = wall_x, tip_offset_x, standoff
+        self.t_approach, self.approach_duration, self.t_touch = t_approach, approach_duration, t_approach + approach_duration
+        self.force, self.force_ramp = force, force_ramp
+        self.t_slide, self.slide_amplitude, self.slide_period, self.z0 = t_slide, slide_amplitude, slide_period, z0
+        self.x_touch = wall_x + tip_offset_x + touch_gap      # end of the approach (centre x), touch_gap short of the wall
+        self.contact_normal = np.array([1.0, 0.0, 0.0])
+        self.f_contact_d = 0.0
+        self.set_init_state()
+
+    def set_init_state(self) -> None:
+        self.step_reference_state(0.0)
+        self.init_x, self.init_v = self.x_d.copy(), self.v_d.copy()
+        self.init_omega, self.init_pose = np.zeros(3), np.eye(3)
+
+    def step_reference_state(self, t) -> None:
+        x = [self.x_touch + self.standoff, 0.0, 0.0, 0.0, 0.0]          # x and its 4 time derivatives
+        if t >= self.t_touch:
+            x = [self.x_touch, 0.0, 0.0, 0.0, 0.0]
+        elif t > self.t_approach:     # x = x_touch + standoff (1 + cos(pi tau)) / 2, tau = (t - t_approach) / T
+            k = np.pi/self.approach_duration
+            p = k*(t - self.t_approach)
+            h = self.standoff/2
+            x = [self.x_touch + h*(1 + np.cos(p)), -h*k*np.sin(p), -h*k**2*np.cos(p), h*k**3*np.sin(p),
+                 h*k**4*np.cos(p)]
+        z = [self.z0, 0.0, 0.0, 0.0, 0.0]
+        if t > self.t_slide:          # z = z0 - A (1 - cos(w tau))
+            w = 2*np.pi/self.slide_period
+            p, A = w*(t - self.t_slide), self.slide_amplitude
+            z = [self.z0 - A*(1 - np.cos(p)), -A*w*np.sin(p), -A*w**2*np.cos(p), A*w**3*np.sin(p), A*w**4*np.cos(p)]
+        self.x_d, self.v_d, self.x_d_dot2, self.x_d_dot3, self.x_d_dot4 = [np.array([xi, 0.0, zi]) for xi, zi in zip(x, z)]
+        self.f_contact_d = 0.0 if t < self.t_touch else self.force*min(1.0, (t - self.t_touch)/self.force_ramp)
+
+    def get_log_data(self) -> dict:
+        out = super().get_log_data()
+        out["f_contact_d"] = self.f_contact_d
+        return out
+
+
 class SpiralAndSpin(TrajectoryReference):
     def step_reference_state(self, t) -> None:
         self.x_d = np.array([0.4*t,

@@ -48,7 +48,8 @@ inspect:
 #                     family: baseline | baseline_no_bemt | daiml_bemt | daiml_no_bemt | wiba (fixed colour) or color: "#rrggbb",
 #                     estimator: applied (what the controller compensated, default) | daiml | wiba | baseline}
 #   Each log resolves to the latest matching file that is at least min_duration long (default t_end - 0.2 s).
-#   signals: position (|e_x|), force / torque (|estimate - measured disturbance|, body frame)
+#   signals: position (|e_x|), force / torque (|estimate - measured disturbance|, body frame), contact_force
+#            (|mean F_n - F_d|: wall-contact task, contact force along the wall normal averaged over 0.5 s vs desired)
 #   windows: extra RMSE windows [s] next to "whole"; shade: time spans to grey out (e.g. fan gusts)
 #   smooth: display-only moving RMS per signal [s] (default position 0, force 0.2, torque 0.2); bars use raw data
 #   output: figure path relative to the repo root (optional)
@@ -133,7 +134,7 @@ comparisons:
       "WIBA + BEMT": {logs: ["*_s12_vdn_wall_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
     output: claude/cfd_sim_env_setup/step12/fig_closed_loop_vdn_wall.png
   # Task step 15 (logs s15_*): harder downward wind (not a training wind: (-3, 0, -5) x 1.4), the surging figure-8
-  # (drone.trajectory.SurgingFigure8, beta 0.4).
+  # (drone.trajectory.SurgingFigure8, beta 0.4) and the wall-contact task (cfd_scenarios --scenario contact).
   dn14_free:
     title: "Strong downward wind (-4.2, 0, -7) m/s, no wall"
     t_end: 12.0
@@ -158,6 +159,19 @@ comparisons:
       "DAIML + BEMT": {logs: ["*_s15_surge_vdn_free_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
       "WIBA + BEMT": {logs: ["*_s15_surge_vdn_free_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
     output: claude/cfd_sim_env_setup/step15/fig_closed_loop_surge_vdn_free.png
+  contact_vdn:
+    title: "Wall contact: push 2 N on the wall, slide 0.6 m in z, downward wind (-3, 0, -5) m/s (seed 0)"
+    t_end: 12.0
+    min_duration: 8.0
+    windows: [[3, 6.5], [6.5, 12]]
+    signals: [position, force, contact_force]
+    groups:
+      "Baseline + BEMT (phi = 1)": {logs: ["*_s15_contact_baseline_r0.csv"], family: baseline, estimator: baseline}
+      "Baseline no BEMT (phi = 1)": {logs: ["*_s15_contact_baseline_no_bemt_r0.csv"], family: baseline_no_bemt, estimator: baseline}
+      "DAIML no BEMT": {logs: ["*_s15_contact_daiml_no_bemt_s0.csv"], family: daiml_no_bemt, estimator: daiml}
+      "DAIML + BEMT": {logs: ["*_s15_contact_daiml_bemt_s0.csv"], family: daiml_bemt, estimator: daiml}
+      "WIBA + BEMT": {logs: ["*_s15_contact_wiba_s0.csv"], family: wiba, estimator: wiba}
+    output: claude/cfd_sim_env_setup/step15/fig_closed_loop_contact_vdn.png
   step15_summary:
     kind: summary
     title: "Closed-loop tracking and online estimation, step-12 and step-15 conditions (mean of seeds, min-max)"

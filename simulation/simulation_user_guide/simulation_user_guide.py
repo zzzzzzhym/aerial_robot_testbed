@@ -55,7 +55,9 @@ SIGNALS = {   # name -> (y label, unit)
     "position": ("|position error|", "m"),
     "force": ("|force estimate error|", "N"),
     "torque": ("|torque estimate error|", "N m"),
+    "contact_force": ("|contact force error|", "N"),
 }
+CONTACT_MEAN_S = 0.5   # contact_force signal: averaging window of the measured contact force [s]
 # estimator -> logged estimate keys (force, torque); "applied" = what the controller compensated (any estimator)
 ESTIMATE_KEYS = {
     "daiml": ("f_disturb_est", "torque_disturb_est"),
@@ -202,7 +204,11 @@ def estimate_of(output: dict, quantity: str, estimator: str = "applied") -> np.n
 
 
 def signal(output: dict, name: str, estimator: str = "applied") -> np.ndarray:
-    """|position error| [m], or |estimate - measured disturbance| for the force [N] / torque [N m], per step."""
+    """|position error| [m], or |estimate - measured disturbance| for the force [N] / torque [N m], or the wall-contact
+    force error |mean F_n - F_d| [N] (measured contact force on the drone along the wall normal +x, averaged over a
+    centred CONTACT_MEAN_S window, vs the desired force of the wall-contact task), per step. The average is part of the
+    metric, not display smoothing: the rigid rod-wall contact is a train of impulses (spikes of 20-40 N between ~0 N),
+    and the force it delivers is their time average."""
     if name == "position":
         return np.linalg.norm(np.asarray(output["e_x"], float), axis=1)
     if name == "force":
@@ -211,6 +217,11 @@ def signal(output: dict, name: str, estimator: str = "applied") -> np.ndarray:
     if name == "torque":
         return np.linalg.norm(estimate_of(output, "torque", estimator)
                               - np.asarray(output["torque_disturb_sensed_raw"], float), axis=1)
+    if name == "contact_force":
+        f_n = np.asarray(output["f_contact_measured"], float)[:, 0]
+        n = max(int(round(CONTACT_MEAN_S / DT)), 1)
+        f_mean = np.convolve(f_n, np.ones(n) / n, mode="same")
+        return np.abs(f_mean - np.asarray(output["f_contact_d"], float)[:len(f_n)])
     raise ValueError(f"unknown signal {name!r}; one of {list(SIGNALS)}")
 
 
@@ -387,7 +398,7 @@ def compare_xz_overlay(cfg: dict, c: dict, runs_dir: str = None, show: bool = Fa
 def compare_tracking(c: dict, runs_dir: str = None, show: bool = False, name: str = "comparison"):
     """Left: signal over time (representative run per group); right: RMSE per window, mean over runs, min-max."""
     signals, t_end = c.get("signals", ["position"]), float(c.get("t_end", 12.0))
-    smooth = {"position": 0.0, "force": 0.2, "torque": 0.2, **c.get("smooth", {})}   # display moving RMS [s]
+    smooth = {"position": 0.0, "force": 0.2, "torque": 0.2, "contact_force": 0.0, **c.get("smooth", {})}   # display moving RMS [s]
     windows = [("whole", 0.0, t_end)] + [(f"{a:g}-{b:g} s", float(a), float(b)) for a, b in c.get("windows", [])]
     groups = {}
     for i, (label, spec) in enumerate(c["groups"].items()):

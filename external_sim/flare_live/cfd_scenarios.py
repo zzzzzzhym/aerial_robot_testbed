@@ -5,6 +5,11 @@ wrench measurement, the shared observer) in one of three scenes:
   fan_gust  free stream (-3, 0, 0) m/s plus three fans at x = 3.3 m blowing along -x, switched on 4-6.5 s and
             8.5-11 s (Flare Live cannot change the free stream while the simulation runs, so fans make the gusts)
   wall      wall plane at x = -0.5 m in a (-7, 0, -1) m/s stream, figure-8 moved +0.5 m in x
+  contact   wall plane at x = -0.5 m in a (-3, 0, -5) m/s stream; instead of the figure-8, the wall-contact task
+            drone.trajectory.WallPushAndSlide: hover 3 s with the end-effector tip 0.4 m from the wall, approach,
+            push the tip on the wall with --contact_force N (hybrid force / position control along the wall normal)
+            and slide along z. The measured contact wrench (end-effector force sensor) is taken out of the measured
+            disturbance, so the estimators adapt on the aerodynamics only.
 
 The fan jets are resolved by the fluid solver and seen by the rotors' flow sensors (so by the measured disturbance),
 but not by the background-wind lookup that feeds the local-wind inputs: that library holds steady free-stream fields.
@@ -42,7 +47,17 @@ SCENARIOS = {   # name -> free stream, wall x (None: free space), figure-8 x off
     "free": dict(wind=(-3.0, 0.0, 0.0), wall=None, x_offset=0.0, fans=None),
     "fan_gust": dict(wind=(-3.0, 0.0, 0.0), wall=None, x_offset=0.0, fans=(FAN_MOUNTS, FAN_SCHEDULE)),
     "wall": dict(wind=(-7.0, 0.0, -1.0), wall=-0.5, x_offset=0.5, fans=None),
+    "contact": dict(wind=(-3.0, 0.0, -5.0), wall=-0.5, x_offset=0.0, fans=None),
 }
+# End-effector rod of the P600 scene: p600/end_effector at body (0, 0, 0.2), rod 0.5 m along -x, so in contact the
+# rotors (x = +-0.21) are 0.29 m off the wall. Keep the scene's rod: shifting the end effector, scaling the rod or
+# re-setting its use_as at run time each broke the contact (rod through the wall or sensor reading ~0, WORKLOG step 15).
+# The force sensor reads the force between the drone and the end effector in the body frame.
+# CONTACT_SENSOR_SIGN turns that reading into the force on the drone (sign checked on a contact probe, WORKLOG step 15).
+ROD_LENGTH = 0.5
+TIP_BODY = (-ROD_LENGTH, 0.0, 0.2)
+TIP_OFFSET_X = ROD_LENGTH
+CONTACT_SENSOR_SIGN = -1.0    # contact probe: the wall pushing the drone +x reads -4.7 N in x
 NO_WALL_X = -100.0               # WindEffectNearWall wall origin far away = free space
 WALL_X_OFFSET = 0.5              # figure-8 shift in x when a wall is at x = -0.5 (clear of the wall, as the wall scene)
 # Wall wind fields the solver could not collect (it stops without the drone, WORKLOG task step 8): wind -> (collected
@@ -139,11 +154,14 @@ def baseline_like(model: str):
 
 
 def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.0, use_inflow: bool = True,
-           omega: float = 1.0, wind=None, wall="preset", surge: float = 0.0):
+           omega: float = 1.0, wind=None, wall="preset", surge: float = 0.0, contact_force: float = 5.0,
+           k_force: float = 1.0, contact_sign: float = CONTACT_SENSOR_SIGN):
     """Manager with the scene, the controller set to the chosen estimator (DAIML or WIBA checkpoint `model`, or the
     phi = 1 baseline with DAIML `model`'s label normalization) and its observer. omega: figure-8 lap rate [rad/s]
     (1: the Neural-Fly lap, 2 pi s). wind / wall: override the scene's (see scene()). surge > 0: the same path with a
-    surging speed (drone.trajectory.SurgingFigure8, beta = surge, 4 surges per lap). Returns (sim, estimator object)."""
+    surging speed (drone.trajectory.SurgingFigure8, beta = surge, 4 surges per lap). Scenario "contact": desired contact
+    force contact_force [N], force feedback gain k_force, contact_sign: sensor reading -> force on the drone (0: no
+    contact sensing, the contact stays in the measured disturbance). Returns (sim, estimator object)."""
     sc = scene(scenario, wind, wall)
     if sc["wall"] is not None and tuple(sc["wind"]) in FIELD_SUBSTITUTES:
         install_field_substitutes()
@@ -152,7 +170,9 @@ def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.
         install_fans(Fans(*sc["fans"]), main_process.P600)
     sim = manager.Manager(); sim.auto_dump_full_log = False
     wall = np.array([NO_WALL_X if sc["wall"] is None else sc["wall"], 0.0, 0.0])
-    if surge > 0:
+    if scenario == "contact":
+        traj = drone.trajectory.WallPushAndSlide(wall_x=sc["wall"], tip_offset_x=TIP_OFFSET_X, force=contact_force)
+    elif surge > 0:
         traj = drone.trajectory.SurgingFigure8(omega=omega, x_offset=sc["x_offset"], beta=surge)
     else:
         traj = drone.trajectory.NeuralFlyFigure8(omega=omega, x_offset=sc["x_offset"])
@@ -165,6 +185,10 @@ def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.
     ctrl.is_measuring_applied_wrench = True
     ctrl.is_using_inflow_model = use_inflow
     ctrl.is_compensating_torque_disturbance = True
+    if scenario == "contact":
+        ctrl.k_contact_force = k_force
+        if contact_sign != 0:
+            ctrl.contact_wrench_source = lambda: contact_wrench(sim.scenario.dynamics, traj, contact_sign)
     if estimator == "baseline":   # phi = 1 (pure adaptive, Neural-Fly constant), label normalization of DAIML `model`
         est = ctrl.baseline_disturbance_estimator = baseline_like(model)
         ctrl.disturbance_estimator_choice = C.BASELINE
@@ -177,6 +201,36 @@ def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.
     if output_prior > 0:
         est.use_output_space_observer(output_prior)
     return sim, est
+
+
+def contact_wrench(dynamics, traj, sign: float, near: float = 0.02):
+    """(force on the drone [N, inertial], lever arm [m, body]) from the end-effector force sensor, counted only in
+    contact: while the task pushes (traj.f_contact_d > 0) or the tip is within `near` of the wall. Out of contact
+    the sensor reads the rod's own load (about 1 N of weight and drag, the same as on every free flight), which
+    stays in the measured disturbance as in training."""
+    state = dynamics.get_dynamics_output()
+    tip_x = float(np.asarray(state.position)[0] + (np.asarray(state.pose) @ np.array(TIP_BODY))[0])
+    if traj.f_contact_d <= 0.0 and tip_x - traj.wall_x > near:
+        return np.zeros(3), np.array(TIP_BODY)
+    return sign*np.asarray(dynamics.get_extended_world_perception().contact_force, float), np.array(TIP_BODY)
+
+
+def contact_summary(L: dict, sign: float, t0: float = 6.5, mean_s: float = 0.5) -> str:
+    """Contact metrics of a "contact" flight after t0 [s], on the normal contact force (sensor x sign, along +x)
+    averaged over a centred mean_s window (the rigid rod-wall contact is a train of impulses; the force it delivers is
+    their average): RMSE vs the desired force, its mean, share of ticks out of contact (average < 0.5 N), RMSE of the
+    z tracking error."""
+    f_n = sign * np.asarray(L["f_contact_normal"], float)[:, 0]
+    w = max(int(round(mean_s / 0.01)), 1)
+    k = int(round(t0 / 0.01))
+    f_n = np.convolve(f_n, np.ones(w) / w, mode="same")[k:]
+    f_d = np.asarray(L["f_contact_d"], float)[k:len(f_n) + k]
+    e_z = np.asarray(L["e_x"], float)[k:, 2]
+    if f_n.size == 0:
+        return "contact: no samples"
+    return (f"contact after {t0} s ({mean_s} s mean): force rmse {float(np.sqrt(np.mean((f_n - f_d) ** 2))):.2f} N, "
+            f"mean {float(np.mean(f_n)):.2f} N, lost {float(np.mean(f_n < 0.5)):.2f}, "
+            f"z rmse {float(np.sqrt(np.mean(e_z ** 2))):.3f} m")
 
 
 def main():
@@ -195,6 +249,10 @@ def main():
                     help="figure-8 speed surge beta (SurgingFigure8: phase rate w (1 + beta cos 4 w t)); 0: constant pace")
     ap.add_argument("--t_end", type=float, default=12.0)
     ap.add_argument("--vtk_dir", default=str(FL3_VTK_DIR), help="background wind-field library")
+    ap.add_argument("--contact_force", type=float, default=5.0, help="contact: desired contact force [N]")
+    ap.add_argument("--k_force", type=float, default=1.0, help="contact: contact-force feedback gain")
+    ap.add_argument("--contact_sign", type=float, default=CONTACT_SENSOR_SIGN,
+                    help="contact: force-sensor reading -> force on the drone; 0 = no contact sensing")
     ap.add_argument("--block_criteria", default=None,
                     help="low,high blocks demand need criteria of the fluid system instead of the scene's (0.02,0.04)")
     ap.add_argument("--max_blocks", type=int, default=None,
@@ -211,7 +269,7 @@ def main():
         import external_sim.flare_live.main_process as main_process
         main_process.BLOCK_MAX_COUNT = a.max_blocks
     sim, est = set_up(a.scenario, a.estimator, a.model, a.output_prior, not a.no_inflow, a.omega, wind, wall,
-                      a.surge)
+                      a.surge, a.contact_force, a.k_force, a.contact_sign)
     print(f"SCENARIO {a.tag}: {a.scenario} {scene(a.scenario, wind, wall)} estimator={a.estimator} model={a.model} "
           f"inflow={not a.no_inflow} output_prior={a.output_prior} omega={a.omega} surge={a.surge} "
           f"block_criteria={a.block_criteria} max_blocks={a.max_blocks}", flush=True)
@@ -232,6 +290,8 @@ def main():
     n = len(L["e_x"]) if "e_x" in L else 0
     e = np.linalg.norm(np.asarray(L["e_x"]), axis=1) if n else np.array([np.nan])
     whole = plotter.position_rmse(L) if n else float("nan")
+    if a.scenario == "contact" and n:
+        gains += ", " + contact_summary(L, a.contact_sign or CONTACT_SENSOR_SIGN)
     print(f"RESULT {a.tag}: rmse whole {whole:.3f} m, onset0-3s {float(np.sqrt(np.mean(e[:300] ** 2))):.3f} m, "
           f"t_flown {n * 0.01:.2f} s, wall {time.perf_counter() - t0:.0f} s, status {status}{gains}, log {path}",
           flush=True)

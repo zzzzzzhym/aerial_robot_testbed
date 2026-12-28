@@ -301,5 +301,63 @@ class TestAccelerationErrorWithDisturbance(unittest.TestCase):
         np.testing.assert_allclose(controller.f_d, controller.f, atol=1e-9)
 
 
+
+class TestWallContact(unittest.TestCase):
+    """Hybrid force / position control along the wall normal and the contact wrench taken out of the measurement."""
+
+    def make(self):
+        controller = DroneController.__new__(DroneController)
+        controller.params = params.P600()
+        controller._log = MagicMock()
+        controller.k_contact_force = 1.0
+        controller.k_contact_damping = 25.0
+        controller.contact_force, controller.contact_lever = np.zeros(3), np.zeros(3)
+        return controller
+
+    def test_position_feedback_kept_without_a_contact_request(self):
+        controller, ref = self.make(), DummyReference()
+        f_fb = np.array([1.0, 2.0, 3.0])
+        np.testing.assert_array_equal(controller.contact_force_feedback(DummySensorData(), ref, f_fb), f_fb)
+        ref.f_contact_d = 0.0
+        np.testing.assert_array_equal(controller.contact_force_feedback(DummySensorData(), ref, f_fb), f_fb)
+
+    def test_normal_axis_pushes_with_force_feedback_and_damping(self):
+        controller, ref, sensor_data = self.make(), DummyReference(), DummySensorData()
+        ref.f_contact_d, ref.contact_normal = 5.0, np.array([1.0, 0.0, 0.0])
+        controller.contact_force = np.array([3.0, 0.0, 0.4])     # wall pushes the drone +x with 3 N (2 N short)
+        sensor_data.v = np.array([-0.1, 0.0, 0.2])
+        out = controller.contact_force_feedback(sensor_data, ref, np.array([7.0, 2.0, 3.0]))
+        np.testing.assert_allclose(out, [-5.0 - 1.0*2.0 + 25.0*0.1, 2.0, 3.0])
+        controller.k_contact_force = 0.0
+        sensor_data.v = np.zeros(3)
+        np.testing.assert_allclose(controller.contact_force_feedback(sensor_data, ref, np.zeros(3)), [-5.0, 0.0, 0.0])
+
+    def test_contact_wrench_is_taken_out_of_the_measured_disturbance(self):
+        controller = self.make()
+        controller.is_measuring_applied_wrench = False
+        controller.f, controller.torque = np.array([0.0, 0.0, 40.0]), np.zeros(3)
+        sensor_data = DummySensorData()
+        yaw = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+        sensor_data.pose = yaw
+        without = controller.get_sensed_disturbance(sensor_data)
+        controller.contact_wrench_source = lambda: (np.array([4.0, 0.0, 1.0]), np.array([-0.5, 0.0, 0.2]))
+        controller.step_contact_wrench()
+        with_contact = controller.get_sensed_disturbance(sensor_data)
+        f_body = yaw.T @ np.array([4.0, 0.0, 1.0])
+        np.testing.assert_allclose(with_contact[:3], without[:3] - f_body)
+        np.testing.assert_allclose(with_contact[3:], without[3:] - np.cross([-0.5, 0.0, 0.2], f_body))
+        controller._log.assert_called_with("f_contact_measured", controller.contact_force)
+
+    def test_steady_contact_force_error_is_the_estimate_error_over_one_plus_gain(self):
+        """F_n = F_d + (d_hat_n - d_n) / (1 + k_F) when the drone rests on the wall (net normal force 0)."""
+        controller, ref, sensor_data = self.make(), DummyReference(), DummySensorData()
+        ref.f_contact_d, ref.contact_normal = 5.0, np.array([1.0, 0.0, 0.0])
+        d, d_hat = -3.0, -2.0                       # true / estimated aerodynamic force along n
+        F = 5.0 + (d_hat - d)/(1 + controller.k_contact_force)
+        controller.contact_force = np.array([F, 0.0, 0.0])
+        f_n = controller.contact_force_feedback(sensor_data, ref, np.zeros(3))[0] - d_hat   # push + compensation
+        self.assertAlmostEqual(f_n + d + F, 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()

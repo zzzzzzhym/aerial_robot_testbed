@@ -71,6 +71,12 @@ class TestSignals(unittest.TestCase):
         np.testing.assert_allclose(f[0], [2.5, 0.0, 0.0])
         np.testing.assert_allclose(tq[0], [0.0, 0.0, 0.5])
 
+    def test_contact_force_error_is_on_the_averaged_force(self):
+        f = np.zeros((200, 3))
+        f[::5, 0] = 10.0                                   # impulses: 10 N every 5th step = 2 N on average
+        out = {"f_contact_measured": f, "f_contact_d": np.full(200, 5.0)}
+        np.testing.assert_allclose(sug.signal(out, "contact_force")[50:150], 3.0)
+
     def test_window_rmse_and_moving_rms(self):
         e = np.r_[np.ones(100), 3 * np.ones(100)]
         self.assertAlmostEqual(sug.window_rmse(e, 0.0, 1.0), 1.0)
