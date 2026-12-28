@@ -163,6 +163,22 @@ class TestSceneConfigurationAndHandles(unittest.TestCase):
         p600.configure_sim_environment(np.zeros(3), -100.0, np.zeros(3))
         self.assertIn(("handle:floor", "enabled", False), self._set_calls(p600.main_api))
 
+    def test_block_need_criteria_kept_unless_set(self):
+        fluid = "system:simexp.blocks_fluid.solver"
+        p600 = self._p600_with_api()
+        p600.configure_sim_environment(np.zeros(3), -100.0, np.zeros(3))
+        self.assertFalse([c for c in self._set_calls(p600.main_api) if c[1].startswith("blocks.")])
+        p600 = self._p600_with_api()
+        with patch.object(_mp, "BLOCK_NEED_CRITERIA", (0.01, 0.02)):
+            p600.configure_sim_environment(np.zeros(3), -100.0, np.zeros(3))
+        calls = self._set_calls(p600.main_api)
+        self.assertIn((fluid, "blocks.low_demand_need_criteria", 0.01), calls)
+        self.assertIn((fluid, "blocks.high_demand_need_criteria", 0.02), calls)
+        p600 = self._p600_with_api()
+        with patch.object(_mp, "BLOCK_MAX_COUNT", 4000):
+            p600.configure_sim_environment(np.zeros(3), -100.0, np.zeros(3))
+        self.assertIn((fluid, "blocks.max_block_count", 4000), self._set_calls(p600.main_api))
+
     def test_configure_does_not_resolve_io_handles(self):
         p600 = self._p600_with_api()
         p600.configure_sim_environment(np.zeros(3), -100.0, np.zeros(3))

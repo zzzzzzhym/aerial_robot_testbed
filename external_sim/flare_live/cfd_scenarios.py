@@ -185,14 +185,25 @@ def main():
     ap.add_argument("--omega", type=float, default=1.0, help="figure-8 lap rate [rad/s]; 1 = Neural-Fly lap")
     ap.add_argument("--t_end", type=float, default=12.0)
     ap.add_argument("--vtk_dir", default=str(FL3_VTK_DIR), help="background wind-field library")
+    ap.add_argument("--block_criteria", default=None,
+                    help="low,high blocks demand need criteria of the fluid system instead of the scene's (0.02,0.04)")
+    ap.add_argument("--max_blocks", type=int, default=None,
+                    help="blocks max_block_count of the fluid system instead of the scene's (2000)")
     ap.add_argument("--tag", required=True)
     a = ap.parse_args()
     flarelive_session.WIND_FIELD_VTK_DIR = type(flarelive_session.APP_DIR)(a.vtk_dir)
     wind = None if a.wind is None else [float(x) for x in a.wind.split(",")]
     wall = a.wall if a.wall == "preset" else (None if a.wall.lower() == "none" else float(a.wall))
+    if a.block_criteria is not None:
+        import external_sim.flare_live.main_process as main_process
+        main_process.BLOCK_NEED_CRITERIA = tuple(float(x) for x in a.block_criteria.split(","))
+    if a.max_blocks is not None:
+        import external_sim.flare_live.main_process as main_process
+        main_process.BLOCK_MAX_COUNT = a.max_blocks
     sim, est = set_up(a.scenario, a.estimator, a.model, a.output_prior, not a.no_inflow, a.omega, wind, wall)
     print(f"SCENARIO {a.tag}: {a.scenario} {scene(a.scenario, wind, wall)} estimator={a.estimator} model={a.model} "
-          f"inflow={not a.no_inflow} output_prior={a.output_prior} omega={a.omega}", flush=True)
+          f"inflow={not a.no_inflow} output_prior={a.output_prior} omega={a.omega} "
+          f"block_criteria={a.block_criteria} max_blocks={a.max_blocks}", flush=True)
     t0, status = time.perf_counter(), "ok"
     try:
         sim.run(a.t_end)

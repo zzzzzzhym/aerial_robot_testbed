@@ -14,6 +14,10 @@ import external_sim.flare_live.flarelive_session as flarelive_session  # externa
 
 _NO_WALL_THRESHOLD = 50  # wall distances beyond this (m) are treated as free field
 AIRFRAME_FLUID = True  # False: body actuator surface off and end-effector rod not a FluidBoundary (only the rotors feel the flow)
+# (low, high) blocks.low/high_demand_need_criteria of the fluid system (vorticity-magnitude thresholds at which fluid
+# blocks are requested); None keeps the scene's (0.02, 0.04)
+BLOCK_NEED_CRITERIA = None
+BLOCK_MAX_COUNT = None    # blocks.max_block_count of the fluid system; None keeps the scene's (2000)
 
 
 class SimpleMotorModel:
@@ -99,6 +103,14 @@ class P600(simulation.scenario.Dynamics):
         self.main_api.set_property(block_fluid, 'fluid.initial_velocity.x', float(wind_speed[0]))
         self.main_api.set_property(block_fluid, 'fluid.initial_velocity.y', float(wind_speed[1]))
         self.main_api.set_property(block_fluid, 'fluid.initial_velocity.z', float(wind_speed[2]))
+        if BLOCK_NEED_CRITERIA is not None:
+            low, high = (float(c) for c in BLOCK_NEED_CRITERIA)
+            print(f"block need criteria: low {low}, high {high}")
+            self.main_api.set_property(block_fluid, 'blocks.low_demand_need_criteria', low)
+            self.main_api.set_property(block_fluid, 'blocks.high_demand_need_criteria', high)
+        if BLOCK_MAX_COUNT is not None:
+            print(f"max block count: {int(BLOCK_MAX_COUNT)}")
+            self.main_api.set_property(block_fluid, 'blocks.max_block_count', int(BLOCK_MAX_COUNT))
 
         drone_body = self.main_api.find('p600')
         print("init position: ", init_position)
