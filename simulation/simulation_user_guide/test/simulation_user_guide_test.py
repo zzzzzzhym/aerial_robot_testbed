@@ -15,6 +15,8 @@ def write_log(folder, name, n=300, e_x=0.1, f_err=1.0, f_est_key="f_disturb_est"
     rows = []
     for _ in range(n):
         rows.append({"e_x": str([e_x, 0.0, 0.0]),
+                     "position": str([e_x, 0.0, 0.0]),
+                     "x_d": str([0.0, 0.0, 0.0]),
                      "pose": str(np.eye(3).tolist()),
                      "f_disturb_sensed_raw": str([1.0, 0.0, 0.0]),
                      "torque_disturb_sensed_raw": str([0.0, 0.0, 0.0]),
@@ -116,13 +118,35 @@ class TestCompare(unittest.TestCase):
         self.assertEqual(r["one"]["n"], 2)
 
 
+    def test_xz_overlay_picks_the_run_closest_to_the_group_mean(self):
+        import matplotlib
+        matplotlib.use("Agg")
+        write_log(self.dir, "20260101_000005_a_s2.csv", e_x=0.25, f_err=1.0)     # a: 0.1, 0.3, 0.25 -> mean 0.217
+        groups = {"A": {"logs": ["*_a_s{seed}.csv"], "seeds": [0, 1, 2], "estimator": "daiml"},
+                  "B": {"logs": ["*_b_s0.csv"], "estimator": "wiba"}}
+        cfg = {"comparisons": {"c1": {"t_end": 3.0, "groups": groups},
+                               "o": {"kind": "xz_overlay", "of": {"P": "c1"}, "walls": {"P": -0.5}}}}
+        fig, rows = sug.compare(cfg, "o", runs_dir=self.dir)
+        r = {x["group"]: x for x in rows}
+        self.assertEqual(r["A"]["run"], "a_s2")
+        self.assertAlmostEqual(r["A"]["rmse"], (0.1 + 0.3 + 0.25) / 3)
+        self.assertEqual(r["B"]["n"], 1)
+        self.assertEqual(len(fig.axes), 1)
+
+    def test_trace_masks_rows_far_off_the_reference(self):
+        out = {"position": np.array([[0.1, 0, 0], [0.2, 0, 0], [4e3, 0, 2e4]]), "x_d": np.zeros((3, 3))}
+        pos = sug.trace(out, 3)
+        self.assertTrue(np.all(np.isfinite(pos[:2])))
+        self.assertTrue(np.all(np.isnan(pos[2])))
+
+
 class TestConfig(unittest.TestCase):
     def test_shipped_config_is_complete(self):
         cfg = sug.load_config()
         self.assertIn(cfg["selected_task"], ("run", "inspect", "compare"))
         self.assertIn(cfg["selected_comparison"], cfg["comparisons"])
         for name, c in cfg["comparisons"].items():
-            if c.get("kind") == "summary":
+            if c.get("kind") in ("summary", "xz_overlay"):
                 for sub in c["of"].values():
                     self.assertIn(sub, cfg["comparisons"], name)
             else:

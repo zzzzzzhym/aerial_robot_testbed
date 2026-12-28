@@ -16,7 +16,9 @@ Tasks (``selected_task``):
            error, disturbance-force estimate error, disturbance-torque estimate error); left, the signal over time of
            one representative run per group; right, RMSE per time window (mean over the group's runs, min-max
            whiskers). A markdown RMSE table is printed. kind "xz_traces": reference vs actual x-z trace per flight
-           (the README figures) with the position-RMSE table.
+           (the README figures) with the position-RMSE table. kind "summary": RMSE bars over several tracking
+           comparisons. kind "xz_overlay": the x-z traces of all groups overlaid on the reference, one panel per
+           tracking comparison.
 
 Logs are flights saved by the Manager (data/runs/<timestamp>[_<tag>].csv). In a comparison each group (label) lists
 one or more logs (repeats or training seeds); a log is a file name or a glob in data/runs, resolved to the latest
@@ -249,6 +251,8 @@ def compare(cfg: dict, comparison: str = None, runs_dir: str = None, show: bool 
         return compare_xz_traces(c, runs_dir, show)
     if c.get("kind") == "summary":
         return compare_summary(cfg, c, runs_dir, show)
+    if c.get("kind") == "xz_overlay":
+        return compare_xz_overlay(cfg, c, runs_dir, show)
     return compare_tracking(c, runs_dir, show, name)
 
 
@@ -304,6 +308,75 @@ def compare_summary(cfg: dict, c: dict, runs_dir: str = None, show: bool = False
                 r = table.get((sig, x, label), [])
                 cells.append(f"{np.mean(r):.3f} (n={len(r)})" if r else "-")
             print(f"| {sig} [{SIGNALS[sig][1]}] | {x} | " + " | ".join(cells) + " |")
+    save_figure(fig, c.get("output"))
+    if show:
+        plt.show()
+    return fig, rows
+
+
+def trace(output: dict, n_end: int, max_off: float = 5.0) -> np.ndarray:
+    """Flown positions [N, 3] up to row n_end; rows more than max_off [m] off the reference are NaN (a flight the CFD
+    stopped can end with one garbage post-step state; the controller-side columns of that row are unaffected)."""
+    pos = np.asarray(output["position"], float)[:n_end].copy()
+    off = np.linalg.norm(pos - np.asarray(output["x_d"], float)[:n_end], axis=1)
+    pos[~(off <= max_off)] = np.nan
+    return pos
+
+
+def compare_xz_overlay(cfg: dict, c: dict, runs_dir: str = None, show: bool = False):
+    """x-z traces of several tracking comparisons, one panel each: the reference and, per group, the run closest to
+    the group's mean position RMSE, overlaid (inertial frame, z up). c["of"]: {panel title: comparison name};
+    c["walls"]: {panel title: wall plane x [m]} (optional, drawn as a hatched line); c["all_runs"]: also draw the
+    group's other runs thin (default false); c["height"]: figure height [in] (default 4.2). Returns (figure, rows of group, panel, n, representative run, RMSE)."""
+    panels = list(c["of"].items())
+    matplotlib.rcParams.update({"axes.spines.top": False, "axes.spines.right": False})
+    fig, axes = plt.subplots(1, len(panels), figsize=(6.2 * len(panels), float(c.get("height", 4.2))), squeeze=False,
+                             sharex=True, sharey=True)
+    rows, handles = [], {}
+    for ax, (title, name) in zip(axes[0], panels):
+        sub = cfg["comparisons"][name]
+        t_end = float(sub.get("t_end", 12.0))
+        n_end = int(round(t_end / DT)) + 1
+        ref_drawn = False
+        for i, (label, spec) in enumerate(sub["groups"].items()):
+            runs = load_group(spec, float(sub.get("min_duration", t_end - 0.2)), runs_dir)
+            if not runs:
+                continue
+            color = group_color(label, spec, i)
+            rmse = np.array([window_rmse(signal(out, "position"), 0.0, t_end) for _, out in runs])
+            k = int(np.argmin(np.abs(rmse - rmse.mean())))
+            if not ref_drawn:
+                x_d = np.asarray(runs[k][1]["x_d"], float)[:n_end]
+                handles["reference"], = ax.plot(x_d[:, 0], x_d[:, 2], color="k", ls=(0, (4, 3)), lw=1.4, zorder=5,
+                                                label="reference")
+                ref_drawn = True
+            if c.get("all_runs", False):
+                for j, (_, out) in enumerate(runs):
+                    if j != k:
+                        pos = trace(out, n_end)
+                        ax.plot(pos[:, 0], pos[:, 2], color=color, lw=0.7, alpha=0.35)
+            pos = trace(runs[k][1], n_end)
+            handles[label], = ax.plot(pos[:, 0], pos[:, 2], color=color, lw=1.5, label=label)
+            ax.plot(pos[0, 0], pos[0, 2], "o", color=color, ms=4)
+            rows.append(dict(panel=title, group=label, n=len(runs), run=run_name(runs[k][0]), rmse=float(rmse.mean())))
+        wall = c.get("walls", {}).get(title)
+        if wall is not None:
+            ax.axvline(float(wall), color="#555555", lw=2.5)
+            ax.axvspan(float(wall) - 0.15, float(wall), facecolor="none", edgecolor="#999999", hatch="///", lw=0)
+            ax.text(float(wall) + 0.03, 0.02, "wall", transform=ax.get_xaxis_transform(), fontsize=9, color="#333333")
+        ax.set_title(f"{title} ({t_end:g} s)", loc="left", fontsize=11)
+        ax.set_xlabel("x [m]"); ax.set_aspect("equal", adjustable="box"); ax.grid(alpha=0.3)
+    axes[0, 0].set_ylabel("z [m]")
+    top = 1 - 0.75 / fig.get_figheight()
+    fig.legend(list(handles.values()), list(handles), frameon=False, fontsize=9, ncol=len(handles), loc="upper left",
+               bbox_to_anchor=(0.01, top + 0.35 / fig.get_figheight()))
+    if c.get("title"):
+        fig.suptitle(c["title"], x=0.01, ha="left", fontsize=12, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, top))
+    print("| panel | group | n | representative run | position RMSE whole, mean of runs [m] |")
+    print("|---|---|---|---|---|")
+    for r in rows:
+        print(f"| {r['panel']} | {r['group']} | {r['n']} | {r['run']} | {r['rmse']:.3f} |")
     save_figure(fig, c.get("output"))
     if show:
         plt.show()

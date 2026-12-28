@@ -38,9 +38,12 @@ inspect:
 
 # -----------------------------------------------------------------------------------------------------------------
 # compare: logged flights side by side.
-#   kind: tracking (default) | xz_traces | summary
+#   kind: tracking (default) | xz_traces | summary | xz_overlay
 #   summary: of: {x label: comparison name}, window: [a, b] s, signals: one RMSE bar chart over several tracking
 #            comparisons (groups matched by label)
+#   xz_overlay: of: {panel title: comparison name}, walls: {panel title: wall plane x [m]}, all_runs: false: x-z
+#            traces of every group (the run closest to its mean position RMSE) overlaid on the reference, one panel
+#            per tracking comparison
 #   groups: label -> {logs: [file name or glob in data/runs, ...], seeds: [...] (expands "{seed}" in logs),
 #                     family: baseline | daiml_bemt | daiml_no_bemt | wiba (fixed colour) or color: "#rrggbb",
 #                     estimator: applied (what the controller compensated, default) | daiml | wiba | baseline}
@@ -136,6 +139,14 @@ comparisons:
       "downward, no wall": vdn_free
       "downward, wall": vdn_wall
     output: claude/cfd_sim_env_setup/step12/fig_closed_loop_summary.png
+  step12_lateral_traces:
+    kind: xz_overlay
+    title: "Figure-8 in lateral wind (-9, 0, -1) m/s: reference vs flown x-z trace (run closest to the method mean)"
+    of:
+      "No wall": lat_free
+      "Wall at x = -0.5 m": lat_wall
+    walls: {"Wall at x = -0.5 m": -0.5}
+    output: claude/cfd_sim_env_setup/step12/fig_closed_loop_lateral_traces.png
 
   # README figures (moved here from the former simulation_user_guide.ipynb): full-log dumps of the CFD-based
   # simulator, Neural-Fly figure-8, wind (-9, 0, -1) m/s.
