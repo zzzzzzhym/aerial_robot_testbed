@@ -58,6 +58,14 @@ class TestSetUp(unittest.TestCase):
         sim, *_ = self.set_up("free", "daiml", omega=2.0)
         self.assertEqual(sim.set_up.call_args.kwargs["trajectory"].lap_period, np.pi)
 
+    def test_surging_figure8(self):
+        sim, *_ = self.set_up("free", "daiml", surge=0.4)
+        traj = sim.set_up.call_args.kwargs["trajectory"]
+        self.assertIsInstance(traj, cs.drone.trajectory.SurgingFigure8)
+        self.assertEqual((traj.beta, traj.n_surges), (0.4, 4))
+        sim, *_ = self.set_up("free", "daiml")
+        self.assertNotIsInstance(sim.set_up.call_args.kwargs["trajectory"], cs.drone.trajectory.SurgingFigure8)
+
     def test_free_scene_has_no_wall_and_no_fans(self):
         sim, _, _, _, install = self.set_up("free", "wiba")
         self.assertLess(self.wind["wall_origin"][0], -10)

@@ -152,6 +152,44 @@ class NeuralFlyFigure8(TrajectoryReference):
         out[0][0] += a + self.x_offset
         self.x_d, self.v_d, self.x_d_dot2, self.x_d_dot3, self.x_d_dot4 = out
 
+
+class SurgingFigure8(NeuralFlyFigure8):
+    """The Neural-Fly figure-8 path flown with a surging speed: the path phase theta(t) replaces w t,
+        x_d(t) = [a + a*sin(theta), 0, b*sin(2 theta)],   theta(t) = w t + (beta / n) * sin(n w t)
+    so the phase rate theta' = w (1 + beta cos(n w t)) swings between (1 - beta) w and (1 + beta) w, n times per lap.
+    With n = 4 the drone surges through the crossing and the loop ends and brakes hard before each top / bottom of the
+    path (where the vertical acceleration of the figure-8 is largest), i.e. sudden accelerations and decelerations
+    instead of the near-constant pace. The lap period stays 2 pi / w (theta gains 2 pi per lap). beta = 0 is
+    NeuralFlyFigure8. beta = 0.4, n = 4, w = 1: speed 0.52-2.73 m/s (constant pace: 0.84-1.95), tangential
+    acceleration up to 4.7 m/s^2 (2.0), vertical acceleration within +-4.4 m/s^2 (+-3.0).
+    """
+    def __init__(self, a: float = 1.25, b: float = 0.75, omega: float = 1.0, x_offset: float = 0.0,
+                 beta: float = 0.4, n_surges: int = 4) -> None:
+        self.beta, self.n_surges = beta, n_surges
+        super().__init__(a, b, omega, x_offset)
+
+    def phase(self, t) -> list:
+        """theta and its first four time derivatives."""
+        w, beta, n = self.omega, self.beta, self.n_surges
+        s, c = np.sin(n*w*t), np.cos(n*w*t)
+        return [w*t + beta/n*s, w*(1 + beta*c), -beta*n*w**2*s, -beta*n**2*w**3*c, beta*n**3*w**4*s]
+
+    def step_reference_state(self, t) -> None:
+        a, b = self.a, self.b
+        th, d1, d2, d3, d4 = self.phase(t)
+        s1, c1 = np.sin(th), np.cos(th)
+        s2, c2 = np.sin(2*th), np.cos(2*th)
+        # theta-derivatives (orders 0-4) of the path [a sin(theta), 0, b sin(2 theta)]
+        g = [np.array([x, 0.0, z]) for x, z in zip([a*s1, a*c1, -a*s1, -a*c1, a*s1],
+                                                   [b*s2, 2*b*c2, -4*b*s2, -8*b*c2, 16*b*s2])]
+        # time derivatives of g(theta(t)) (Faa di Bruno)
+        self.x_d = g[0] + np.array([a + self.x_offset, 0.0, 0.0])
+        self.v_d = g[1]*d1
+        self.x_d_dot2 = g[2]*d1**2 + g[1]*d2
+        self.x_d_dot3 = g[3]*d1**3 + 3*g[2]*d1*d2 + g[1]*d3
+        self.x_d_dot4 = g[4]*d1**4 + 6*g[3]*d1**2*d2 + g[2]*(3*d2**2 + 4*d1*d3) + g[1]*d4
+
+
 class SpiralAndSpin(TrajectoryReference):
     def step_reference_state(self, t) -> None:
         self.x_d = np.array([0.4*t,

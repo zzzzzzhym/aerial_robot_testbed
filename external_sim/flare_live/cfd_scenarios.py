@@ -139,10 +139,11 @@ def baseline_like(model: str):
 
 
 def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.0, use_inflow: bool = True,
-           omega: float = 1.0, wind=None, wall="preset"):
+           omega: float = 1.0, wind=None, wall="preset", surge: float = 0.0):
     """Manager with the scene, the controller set to the chosen estimator (DAIML or WIBA checkpoint `model`, or the
     phi = 1 baseline with DAIML `model`'s label normalization) and its observer. omega: figure-8 lap rate [rad/s]
-    (1: the Neural-Fly lap, 2 pi s). wind / wall: override the scene's (see scene()). Returns (sim, estimator object)."""
+    (1: the Neural-Fly lap, 2 pi s). wind / wall: override the scene's (see scene()). surge > 0: the same path with a
+    surging speed (drone.trajectory.SurgingFigure8, beta = surge, 4 surges per lap). Returns (sim, estimator object)."""
     sc = scene(scenario, wind, wall)
     if sc["wall"] is not None and tuple(sc["wind"]) in FIELD_SUBSTITUTES:
         install_field_substitutes()
@@ -151,7 +152,11 @@ def set_up(scenario: str, estimator: str, model: str, output_prior: float = 300.
         install_fans(Fans(*sc["fans"]), main_process.P600)
     sim = manager.Manager(); sim.auto_dump_full_log = False
     wall = np.array([NO_WALL_X if sc["wall"] is None else sc["wall"], 0.0, 0.0])
-    sim.set_up(trajectory=drone.trajectory.NeuralFlyFigure8(omega=omega, x_offset=sc["x_offset"]),
+    if surge > 0:
+        traj = drone.trajectory.SurgingFigure8(omega=omega, x_offset=sc["x_offset"], beta=surge)
+    else:
+        traj = drone.trajectory.NeuralFlyFigure8(omega=omega, x_offset=sc["x_offset"])
+    sim.set_up(trajectory=traj,
                disturbance_model=drone.disturbance_model.WindEffectNearWall(wall_origin=wall,
                                                                            u_free=np.array(sc["wind"])),
                dynamics="cfd_wall_contact")
@@ -186,6 +191,8 @@ def main():
     ap.add_argument("--wind", default=None, help="free stream x,y,z [m/s] instead of the scene's")
     ap.add_argument("--wall", default="preset", help="wall plane x [m] or 'none' instead of the scene's")
     ap.add_argument("--omega", type=float, default=1.0, help="figure-8 lap rate [rad/s]; 1 = Neural-Fly lap")
+    ap.add_argument("--surge", type=float, default=0.0,
+                    help="figure-8 speed surge beta (SurgingFigure8: phase rate w (1 + beta cos 4 w t)); 0: constant pace")
     ap.add_argument("--t_end", type=float, default=12.0)
     ap.add_argument("--vtk_dir", default=str(FL3_VTK_DIR), help="background wind-field library")
     ap.add_argument("--block_criteria", default=None,
@@ -203,9 +210,10 @@ def main():
     if a.max_blocks is not None:
         import external_sim.flare_live.main_process as main_process
         main_process.BLOCK_MAX_COUNT = a.max_blocks
-    sim, est = set_up(a.scenario, a.estimator, a.model, a.output_prior, not a.no_inflow, a.omega, wind, wall)
+    sim, est = set_up(a.scenario, a.estimator, a.model, a.output_prior, not a.no_inflow, a.omega, wind, wall,
+                      a.surge)
     print(f"SCENARIO {a.tag}: {a.scenario} {scene(a.scenario, wind, wall)} estimator={a.estimator} model={a.model} "
-          f"inflow={not a.no_inflow} output_prior={a.output_prior} omega={a.omega} "
+          f"inflow={not a.no_inflow} output_prior={a.output_prior} omega={a.omega} surge={a.surge} "
           f"block_criteria={a.block_criteria} max_blocks={a.max_blocks}", flush=True)
     t0, status = time.perf_counter(), "ok"
     try:

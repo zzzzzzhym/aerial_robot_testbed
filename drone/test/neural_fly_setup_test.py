@@ -86,5 +86,45 @@ class TestNeuralFlyFigure8(unittest.TestCase):
                 np.testing.assert_array_equal(a, b)
 
 
+class TestSurgingFigure8(unittest.TestCase):
+    def test_beta_zero_is_the_neural_fly_figure8(self):
+        ref, surge = trajectory.NeuralFlyFigure8(x_offset=0.5), trajectory.SurgingFigure8(x_offset=0.5, beta=0.0)
+        for t in (0.0, 1.3, 5.0):
+            ref.step_reference_state(t); surge.step_reference_state(t)
+            for a, b in ((ref.x_d, surge.x_d), (ref.v_d, surge.v_d), (ref.x_d_dot2, surge.x_d_dot2),
+                         (ref.x_d_dot3, surge.x_d_dot3), (ref.x_d_dot4, surge.x_d_dot4)):
+                np.testing.assert_allclose(a, b, atol=1e-12)
+
+    def test_derivatives_consistent_by_finite_difference(self):
+        traj = trajectory.SurgingFigure8()
+        h = 1e-5
+        for t in [0.0, 0.7, 2.1, 4.4]:
+            traj.step_reference_state(t + h)
+            plus = [traj.x_d, traj.v_d, traj.x_d_dot2, traj.x_d_dot3]
+            traj.step_reference_state(t - h)
+            minus = [traj.x_d, traj.v_d, traj.x_d_dot2, traj.x_d_dot3]
+            traj.step_reference_state(t)
+            derivs = [traj.v_d, traj.x_d_dot2, traj.x_d_dot3, traj.x_d_dot4]
+            for p, m, d in zip(plus, minus, derivs):
+                np.testing.assert_allclose((p - m)/(2*h), d, atol=1e-4)
+
+    def test_same_path_and_lap_with_surging_speed(self):
+        ref, traj = trajectory.NeuralFlyFigure8(), trajectory.SurgingFigure8()
+        for k in range(3):     # same point after every whole lap
+            t = k*traj.lap_period
+            ref.step_reference_state(t); traj.step_reference_state(t)
+            np.testing.assert_allclose(traj.x_d, ref.x_d, atol=1e-12)
+        spd, acc = [], []
+        for t in np.linspace(0, traj.lap_period, 20001):
+            traj.step_reference_state(t)
+            spd.append(np.linalg.norm(traj.v_d)); acc.append(traj.x_d_dot2.copy())
+            ref.step_reference_state(traj.phase(t)[0])     # the same point of the path (omega = 1: time = phase)
+            np.testing.assert_allclose(traj.x_d, ref.x_d, atol=1e-12)
+        acc = np.array(acc)
+        self.assertAlmostEqual(min(spd), 0.52, places=2)
+        self.assertAlmostEqual(max(spd), 2.73, places=2)
+        self.assertLess(np.abs(acc[:, 2]).max(), 4.5)
+
+
 if __name__ == '__main__':
     unittest.main()
