@@ -48,7 +48,8 @@ DEFAULT_CONFIG_FILE = os.path.join(_THIS_DIR, "config.yaml")
 RUNS_DIR = common_utils.file_manager.find_path_to_folder(["data", "runs"])
 DT = 0.01
 # fixed colour per estimator family (categorical order of the step-9/12 figures); other labels take the cycle in order
-FAMILY_COLORS = {"baseline": "#6b7280", "daiml_bemt": "#257de0", "daiml_no_bemt": "#f47230", "wiba": "#00b894"}
+FAMILY_COLORS = {"baseline": "#6b7280", "baseline_no_bemt": "#9b2c2c", "daiml_bemt": "#257de0",
+                 "daiml_no_bemt": "#f47230", "wiba": "#00b894"}
 CYCLE = ["#257de0", "#00b894", "#f47230", "#6b7280", "#9b59b6", "#c0392b", "#16a085", "#7f8c8d"]
 SIGNALS = {   # name -> (y label, unit)
     "position": ("|position error|", "m"),

@@ -45,7 +45,7 @@ inspect:
 #            traces of every group (the run closest to its mean position RMSE) overlaid on the reference, one panel
 #            per tracking comparison
 #   groups: label -> {logs: [file name or glob in data/runs, ...], seeds: [...] (expands "{seed}" in logs),
-#                     family: baseline | daiml_bemt | daiml_no_bemt | wiba (fixed colour) or color: "#rrggbb",
+#                     family: baseline | baseline_no_bemt | daiml_bemt | daiml_no_bemt | wiba (fixed colour) or color: "#rrggbb",
 #                     estimator: applied (what the controller compensated, default) | daiml | wiba | baseline}
 #   Each log resolves to the latest matching file that is at least min_duration long (default t_end - 0.2 s).
 #   signals: position (|e_x|), force / torque (|estimate - measured disturbance|, body frame)
@@ -90,6 +90,7 @@ comparisons:
     signals: [position, force, torque]
     groups:
       "Baseline + BEMT (phi = 1)": {logs: ["*_s12_probe_lat_free.csv", "*_s12_lat_free_baseline_r1.csv"], family: baseline, estimator: baseline}
+      "Baseline no BEMT (phi = 1)": {logs: ["*_s15_lat_free_baseline_no_bemt_r{seed}.csv"], seeds: [0, 1], family: baseline_no_bemt, estimator: baseline}
       "DAIML no BEMT": {logs: ["*_s12_lat_free_daiml_no_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_no_bemt, estimator: daiml}
       "DAIML + BEMT": {logs: ["*_s12_lat_free_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
       "WIBA + BEMT": {logs: ["*_s12_lat_free_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
@@ -101,6 +102,7 @@ comparisons:
     signals: [position, force, torque]
     groups:
       "Baseline + BEMT (phi = 1)": {logs: ["*_s12_probe_lat_wall.csv", "*_s12_lat_wall_baseline_r1.csv"], family: baseline, estimator: baseline}
+      "Baseline no BEMT (phi = 1)": {logs: ["*_s15_lat_wall_baseline_no_bemt_r{seed}.csv"], seeds: [0, 1], family: baseline_no_bemt, estimator: baseline}
       "DAIML no BEMT": {logs: ["*_s12_lat_wall_daiml_no_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_no_bemt, estimator: daiml}
       "DAIML + BEMT": {logs: ["*_s12_lat_wall_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
       "WIBA + BEMT": {logs: ["*_s12_lat_wall_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
@@ -113,6 +115,7 @@ comparisons:
     signals: [position, force, torque]
     groups:
       "Baseline + BEMT (phi = 1)": {logs: ["*_s12_probe_vdn_free.csv", "*_s12_vdn_free_baseline_r1.csv"], family: baseline, estimator: baseline}
+      "Baseline no BEMT (phi = 1)": {logs: ["*_s15_vdn_free_baseline_no_bemt_r{seed}.csv"], seeds: [0, 1], family: baseline_no_bemt, estimator: baseline}
       "DAIML no BEMT": {logs: ["*_s12_vdn_free_daiml_no_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_no_bemt, estimator: daiml}
       "DAIML + BEMT": {logs: ["*_s12_vdn_free_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
       "WIBA + BEMT": {logs: ["*_s12_vdn_free_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
@@ -124,6 +127,7 @@ comparisons:
     signals: [position, force, torque]
     groups:
       "Baseline + BEMT (phi = 1)": {logs: ["*_s12_probe_vdn_wall.csv", "*_s12_vdn_wall_baseline_r1.csv"], family: baseline, estimator: baseline}
+      "Baseline no BEMT (phi = 1)": {logs: ["*_s15_vdn_wall_baseline_no_bemt_r{seed}.csv"], seeds: [0, 1], family: baseline_no_bemt, estimator: baseline}
       "DAIML no BEMT": {logs: ["*_s12_vdn_wall_daiml_no_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_no_bemt, estimator: daiml}
       "DAIML + BEMT": {logs: ["*_s12_vdn_wall_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
       "WIBA + BEMT": {logs: ["*_s12_vdn_wall_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
