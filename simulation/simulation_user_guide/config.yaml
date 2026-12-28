@@ -132,6 +132,20 @@ comparisons:
       "DAIML + BEMT": {logs: ["*_s12_vdn_wall_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
       "WIBA + BEMT": {logs: ["*_s12_vdn_wall_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
     output: claude/cfd_sim_env_setup/step12/fig_closed_loop_vdn_wall.png
+  # Task step 15 (logs s15_*): harder downward wind (not a training wind: (-3, 0, -5) x 1.4), the surging figure-8
+  # (drone.trajectory.SurgingFigure8, beta 0.4).
+  dn14_free:
+    title: "Strong downward wind (-4.2, 0, -7) m/s, no wall"
+    t_end: 12.0
+    windows: [[0, 3], [3, 12]]
+    signals: [position, force, torque]
+    groups:
+      "Baseline + BEMT (phi = 1)": {logs: ["*_s15_dn14_free_baseline_r{seed}.csv"], seeds: [0, 1], family: baseline, estimator: baseline}
+      "Baseline no BEMT (phi = 1)": {logs: ["*_s15_dn14_free_baseline_no_bemt_r{seed}.csv"], seeds: [0, 1], family: baseline_no_bemt, estimator: baseline}
+      "DAIML no BEMT": {logs: ["*_s15_dn14_free_daiml_no_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_no_bemt, estimator: daiml}
+      "DAIML + BEMT": {logs: ["*_s15_dn14_free_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
+      "WIBA + BEMT": {logs: ["*_s15_dn14_free_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
+    output: claude/cfd_sim_env_setup/step15/fig_closed_loop_dn14_free.png
   step12_summary:
     kind: summary
     title: "Closed-loop tracking and online estimation, CFD figure-8 (mean of seeds, min-max)"

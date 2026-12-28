@@ -47,7 +47,10 @@ NO_WALL_X = -100.0               # WindEffectNearWall wall origin far away = fre
 WALL_X_OFFSET = 0.5              # figure-8 shift in x when a wall is at x = -0.5 (clear of the wall, as the wall scene)
 # Wall wind fields the solver could not collect (it stops without the drone, WORKLOG task step 8): wind -> (collected
 # wind, velocity scale). Only the background-wind lookup (the local-wind inputs) uses it; the flight itself is resolved.
-FIELD_SUBSTITUTES = {(-9.0, 0.0, -1.0): ((-7.0, 0.0, -1.0), 9.0 / 7.0)}
+# The stronger downward winds keep the direction of (-3, 0, -5) and scale its magnitude.
+FIELD_SUBSTITUTES = {(-9.0, 0.0, -1.0): ((-7.0, 0.0, -1.0), 9.0 / 7.0),
+                     (-3.6, 0.0, -6.0): ((-3.0, 0.0, -5.0), 1.2),
+                     (-4.2, 0.0, -7.0): ((-3.0, 0.0, -5.0), 1.4)}
 FL3_VTK_DIR = flarelive_session.APP_DIR / "wind_field_vtk_fl3"    # wind-field library collected with Flare Live 3
 
 
