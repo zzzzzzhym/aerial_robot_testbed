@@ -158,6 +158,19 @@ comparisons:
       "DAIML + BEMT": {logs: ["*_s15_surge_vdn_free_daiml_bemt_s{seed}.csv"], seeds: [0, 1, 2], family: daiml_bemt, estimator: daiml}
       "WIBA + BEMT": {logs: ["*_s15_surge_vdn_free_wiba_s{seed}.csv"], seeds: [0, 1, 2], family: wiba, estimator: wiba}
     output: claude/cfd_sim_env_setup/step15/fig_closed_loop_surge_vdn_free.png
+  step15_summary:
+    kind: summary
+    title: "Closed-loop tracking and online estimation, step-12 and step-15 conditions (mean of seeds, min-max)"
+    window: [3, 12]
+    signals: [position, force, torque]
+    of:
+      "lateral, no wall": lat_free
+      "lateral, wall (3-6 s)": lat_wall
+      "downward, no wall": vdn_free
+      "downward, wall": vdn_wall
+      "strong downward (x1.4), no wall": dn14_free
+      "surging 8, downward, no wall": surge_vdn_free
+    output: claude/cfd_sim_env_setup/step15/fig_closed_loop_summary15.png
   step12_summary:
     kind: summary
     title: "Closed-loop tracking and online estimation, CFD figure-8 (mean of seeds, min-max)"
