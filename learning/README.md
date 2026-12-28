@@ -34,6 +34,8 @@ Flights are logged by the simulators (`simulation/`, `external_sim/`) into `data
 | disturbance force | `f_disturb_sensed_raw`, $y_f = R^\top m(\dot v + g e_3) - f$ |
 | disturbance torque | `torque_disturb_sensed_raw`, $y_\tau = J\dot\Omega + \Omega\times J\Omega - \tau$ (body-frame $\dot\Omega$; $\tau$, like $f$ in the force label, is the command applied during the step, i.e. the previous tick's command) |
 
+In these definitions $f$ and $\tau$ are the commanded wrench. The Flare Live 3 sets (`..._fl3_aligned_bemt` / `_no_bemt`) use the applied rotor wrench instead. The `_bemt` / `_no_bemt` suffix says whether that wrench comes from the rotor table with or without the inflow (BEMT) model. See "Where the physics (BEMT inflow model) enters" in the [drone README](../drone/README.md#measured-disturbance).
+
 The torque columns are written by `python -m learning.signal_post_processing --torque-only <subfolders>`. The same command also writes `omega_dot_body` and `torque_ctrl_input_prev`, the terms the torque label is built from. They are not model inputs (see below).
 
 Each model's inputs and labels are listed in `config/<model>/input_label_map.yaml`. The pipeline is `data_factory.py` → `normalization.py` → `trainer.py` / `validator.py`, assembled per architecture by `training_manager.PipelineFactory(ModelArchitecture.X)`.

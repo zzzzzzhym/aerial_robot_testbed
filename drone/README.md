@@ -71,7 +71,18 @@ y_{f,k} = R_k^\top m (\dot v_k + g e_3) - f_k^{\text{app}}, \qquad
 y_{\tau,k} = J\dot\Omega_k + \Omega_k \times J\Omega_k - \tau_k^{\text{app}}
 $$
 
-When the rotors follow the command both forms agree (on CFD logs the table at the commanded speeds reproduces the commanded thrust to 0.15 N RMS). The rotor-table error stays in the measurement, as an aerodynamic disturbance relative to the controller's model. The training labels are still built with the commanded wrench; in the CFD training flights the two differ little (z-force std 7.9 vs 6.0 N in the worst condition).
+When the rotors follow the command both forms agree (on CFD logs the table at the commanded speeds reproduces the commanded thrust to 0.15 N RMS). The rotor-table error stays in the measurement, as an aerodynamic disturbance relative to the controller's model. The older training sets are labelled with the commanded wrench; in the CFD training flights the two differ little (z-force std 7.9 vs 6.0 N in the worst condition). The Flare Live 3 sets (`data/training/wind_free_space_training_cfd_fl3_aligned_bemt` / `_no_bemt`) are relabelled offline with this applied-wrench measurement, i.e. the same `get_sensed_disturbance` call on each logged snapshot.
+
+**Where the physics (BEMT inflow model) enters.** The inflow model is the rotor table $T$ (`p600_single_rotor_after_bemt_fit`, from the fitted BEMT). It is evaluated at the rotor's relative wind $u^\text{local} - v^\text{rotor}$, where $u^\text{local}$ is the background wind at the rotor: the steady wind field without the drone, or the free stream without a wall. It is not the live CFD flow. `is_using_inflow_model` switches it in two places, and both use the same table:
+
+| where | with BEMT (`is_using_inflow_model = True`) | without BEMT |
+|---|---|---|
+| label / measurement (`get_applied_wrench`) | $f^\text{app}$ from $T$ at the rotor's relative wind | $T$ at zero relative wind (hover table) |
+| rotor-speed allocation (`step_motor_output`) | thrust → speed inverted at the rotor's relative wind | inverted at zero relative wind |
+
+- **Label difference:** the two labels differ by the inflow thrust change, $y^\text{no BEMT} - y^\text{BEMT} = M\,[T(\omega, u^\text{local} - v^\text{rotor}) - T(\omega, 0)]_z$. Only the body-z thrust of each rotor enters $f^\text{app}$. The BEMT term therefore moves only the body-z force (and the small torque from the thrust mix); the in-plane rotor (H) forces stay in the label of both variants.
+- **Size of the term:** on the FL3 training flights the body-z force difference averages −7.7 N in (−3, 0, −5) m/s and +2.7 N in (0, 0, 5) m/s. Within a flight its standard deviation is 0.7–3.5 N, including 1.5 N in still air, where it comes from the drone's own velocity.
+- **What the learned models see:** the label. The DAIML inputs (state, body thrust and rotor speeds) are the same with and without BEMT. WIBA's input features additionally use the local wind: the rotor induced velocity (sensed − local + rotor velocity) and the relative-wind direction.
 
 ## Disturbance estimators (`disturbance_estimator.py`)
 
